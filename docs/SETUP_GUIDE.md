@@ -86,6 +86,8 @@ WinMac Key는 Right Command를 누르면 현재 컨텍스트에 따라 다음 �
 
 ## STEP 2: 손쉬운 사용 권한
 
+같은 정식 서명으로 업데이트하면 macOS는 기존 손쉬운 사용·입력 모니터링 허용을 일반적으로 유지합니다. 개발용 ad-hoc 빌드는 빌드마다 서명 신원이 달라질 수 있으므로 빌드 폴더에서 실행하세요. 업데이트 직후 다시 묻는 경우 먼저 실행 중인 앱의 위치와 배포본 서명을 확인하세요. 권한을 철회했거나 초기화했다면 시스템 설정에서 다시 허용해야 합니다. [이슈 #11](https://github.com/lee-minki/mac-windows-like-key/issues/11)
+
 ```
 시스템 설정 → 개인정보 보호 및 보안 → 손쉬운 사용 → WinMac Key 허용
 ```
@@ -309,6 +311,10 @@ hidutil property --matching '{"Product":"Apple Internal Keyboard / Trackpad"}' -
 ---
 
 ## 문제 해결
+
+### “업데이트 설치 요청을 검증하지 못했습니다”가 표시돼요
+
+v1.8.5와 v1.8.6에서는 macOS가 앱 번들에서 분리된 설치 도우미의 서명을 검증하는 단계나, 도우미가 임시 앱 폴더 경로 끝의 `/`를 비교하는 단계에서 교체가 중단될 수 있습니다. 메뉴바에서 WinMac Key를 정상 종료하고 공식 DMG의 앱을 응용 프로그램 폴더에 덮어쓴 뒤 다시 실행하세요. 기존 설정과 키보드 프로필은 유지됩니다. 자동 업데이트는 현재 설치된 앱의 도우미를 사용하므로, 수정본으로 처음 넘어갈 때도 수동 교체가 필요할 수 있습니다. [재설치 가이드](REINSTALL_GUIDE.md) · [GitHub 이슈 #8](https://github.com/lee-minki/mac-windows-like-key/issues/8)
 
 ### "Right Command를 눌러도 전환이 안 돼요"
 

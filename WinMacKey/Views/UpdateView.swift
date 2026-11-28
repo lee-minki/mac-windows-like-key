@@ -70,7 +70,7 @@ struct UpdateView: View {
             v\(updateService.latestVersion ?? "?")을 다운로드하고 설치합니다.
             앱이 자동으로 재시작됩니다.
             시작 확인까지 이전 앱을 백업합니다.
-            권한은 macOS 상태에 따라 다시 허용해야 할 수 있습니다.
+            정식판 업데이트는 기존 권한을 유지합니다. 개발 빌드에서 전환하거나 권한을 철회한 경우 다시 허용해야 할 수 있습니다.
             """)
         }
     }
@@ -146,7 +146,7 @@ struct UpdateView: View {
                     .font(.title2)
                 
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("새 버전 사용 가능!")
+                    Text(updateService.latestVersion == updateService.currentVersion ? "정식 버전으로 교체 가능" : "새 버전 사용 가능!")
                         .font(.headline)
                         .foregroundStyle(.green)
                     

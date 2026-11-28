@@ -9,6 +9,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 ## [Unreleased] — v1.8.7
 
 ### Fixed
+- 권한 요청 버튼은 현재 macOS 승인 상태를 다시 확인합니다. 공식 배포 시 기존 Developer ID 서명 요건을 검사해 다른 서명의 앱으로 교체되는 일을 방지합니다. [#11](https://github.com/lee-minki/mac-windows-like-key/issues/11)
+- 자동 업데이트 도우미를 서명된 앱 번들째로 실행합니다. 설치 후보 경로 끝에 `/`가 붙어도 같은 폴더를 인식합니다. v1.8.5 또는 v1.8.6에서 설치 요청 검증에 실패하면 앱을 종료하고 공식 배포본으로 수동 교체하세요. [#8](https://github.com/lee-minki/mac-windows-like-key/issues/8)
 - **VDI의 Ctrl 동일 키 목표 적용**: Mac/VDI 중 한쪽에서 재배치하는 키는 다른 쪽의 `Ctrl → Ctrl` 같은 동일 키 목표도 적용해 이전 HID 매핑이 남지 않도록 합니다. 양쪽 모두 그대로 두는 키와 `한/영 전환만` 프로필은 건드리지 않으며, 엔진 정지 시 원래 값 복원과 이후 외부 변경 보존을 유지합니다. [#7](https://github.com/lee-minki/mac-windows-like-key/issues/7)
 
 ### Note

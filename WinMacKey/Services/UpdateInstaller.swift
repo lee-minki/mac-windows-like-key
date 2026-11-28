@@ -3,6 +3,7 @@ import Darwin
 
 enum UpdateInstallFailure: LocalizedError {
     case invalidRequest
+    case unexpectedSigner
     case parentStillRunning
     case candidateNotReady
     case candidateStillRunning
@@ -10,6 +11,7 @@ enum UpdateInstallFailure: LocalizedError {
 
     var errorDescription: String? {
         switch self {
+        case .unexpectedSigner: return "기존 정식 WinMac Key의 Developer ID 서명을 확인할 수 없어 설치를 중단했습니다."
         case .invalidRequest: return "업데이트 설치 요청을 검증하지 못했습니다."
         case .parentStillRunning: return "기존 앱이 종료되지 않아 업데이트를 취소했습니다."
         case .candidateNotReady: return "새 앱의 시작을 확인하지 못해 이전 앱을 복원했습니다."
@@ -55,6 +57,9 @@ struct UpdateReplacement {
 }
 
 enum UpdateInstaller {
+    // Developer ID branch of the v1.8.6 designated requirement (stable across certificate renewal).
+    static let releaseRequirement = #"anchor apple generic and identifier "com.winmackey.app" and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = "H825VTJ47P""#
+    static let installationPath = "/Applications/WinMacKey.app"
     static let helperArgument = "--winmackey-install-update"
     static let receiptEnvironment = "WINMACKEY_UPDATE_RECEIPT"
     static let tokenEnvironment = "WINMACKEY_UPDATE_TOKEN"
@@ -86,20 +91,33 @@ enum UpdateInstaller {
         let token: String
     }
 
-    /// Copy the helper outside the bundle before the old process terminates.
+    static func matchesStagedBundle(_ staged: URL, in directory: URL) -> Bool {
+        // The directory may not have existed when the parent serialized this URL.
+        staged == directory.appendingPathComponent("Candidate.app", isDirectory: staged.hasDirectoryPath)
+    }
+
+    static let helperBundleName = "Installer.app"
+
+    static func copyHelper(from installed: URL, into directory: URL) throws -> URL {
+        // Developer ID validation requires the executable's enclosing signed bundle.
+        let bundle = directory.appendingPathComponent(helperBundleName, isDirectory: true)
+        try FileManager.default.copyItem(at: installed, to: bundle)
+        return try executableURL(in: bundle)
+    }
+
+    /// Stage both bundles before the old process terminates.
     static func prepareHandoff(installed: URL, candidate: URL, version: String) throws -> URL {
-        guard let executable = Bundle.main.executableURL, !version.isEmpty else {
+        guard !version.isEmpty else {
             throw UpdateInstallFailure.invalidRequest
         }
         let fm = FileManager.default
         let directory = fm.temporaryDirectory.appendingPathComponent("WinMacKey-install-\(UUID().uuidString)")
         try fm.createDirectory(at: directory, withIntermediateDirectories: false,
                                attributes: [.posixPermissions: 0o700])
-        let staged = directory.appendingPathComponent("Candidate.app")
-        let helper = directory.appendingPathComponent("installer")
+        let staged = directory.appendingPathComponent("Candidate.app", isDirectory: true)
         do {
             try fm.copyItem(at: candidate, to: staged)
-            try fm.copyItem(at: executable, to: helper)
+            let helper = try copyHelper(from: installed, into: directory)
             let request = Request(installed: installed, staged: staged,
                                   backup: installed.deletingLastPathComponent().appendingPathComponent(".WinMacKey-backup-\(UUID().uuidString).app"),
                                   expectedVersion: version, parentPID: getpid(), token: UUID().uuidString)
@@ -128,28 +146,31 @@ enum UpdateInstaller {
     }
 
     /// Called before SingleInstanceGuard and AppState are constructed.
-    static func runHelperIfRequested(arguments: [String] = CommandLine.arguments) -> Int32? {
+    static func runHelperIfRequested(arguments: [String] = CommandLine.arguments,
+                                     installationPath: String = installationPath,
+                                     signingRequirement: String = releaseRequirement) -> Int32? {
         guard arguments.dropFirst().first == helperArgument else { return nil }
         guard arguments.count == 3 else { return 1 }
         let requestURL = URL(fileURLWithPath: arguments[2]).standardizedFileURL
         let directory = requestURL.deletingLastPathComponent()
         do {
             let request = try JSONDecoder().decode(Request.self, from: Data(contentsOf: requestURL))
+            let helperBundle = directory.appendingPathComponent(helperBundleName, isDirectory: true)
+            let helper = try executableURL(in: helperBundle)
             guard request.parentPID > 1, request.parentPID != getpid(),
-                  request.installed.deletingLastPathComponent().path == "/Applications",
-                  request.installed.pathExtension == "app",
-                  request.staged == directory.appendingPathComponent("Candidate.app"),
+                  request.installed.isFileURL, request.installed.path == installationPath,
+                  matchesStagedBundle(request.staged, in: directory),
                   request.backup.deletingLastPathComponent() == request.installed.deletingLastPathComponent(),
                   request.backup.lastPathComponent.hasPrefix(".WinMacKey-backup-"),
                   !FileManager.default.fileExists(atPath: request.backup.path),
-                  URL(fileURLWithPath: arguments[0]).standardizedFileURL == directory.appendingPathComponent("installer")
+                  URL(fileURLWithPath: arguments[0]).standardizedFileURL == helper
             else { throw UpdateInstallFailure.invalidRequest }
-            try validateBundle(request.staged, version: request.expectedVersion)
+            try validateBundle(request.staged, version: request.expectedVersion, signingRequirement: signingRequirement)
             try Data(request.token.utf8).write(to: directory.appendingPathComponent("armed"), options: .atomic)
             try waitForParentExit(request.parentPID)
             let replacement = UpdateReplacement(installed: request.installed, staged: request.staged,
                                                 backup: request.backup,
-                                                validate: { try validateBundle($0, version: request.expectedVersion) },
+                                                validate: { try validateBundle($0, version: request.expectedVersion, signingRequirement: signingRequirement) },
                                                 launchAndWait: { try launchAndWait($0, directory: directory, token: request.token) })
             do {
                 try replacement.perform()
@@ -263,20 +284,24 @@ enum UpdateInstaller {
         return app.appendingPathComponent("Contents/MacOS").appendingPathComponent(name)
     }
 
-    static func validateBundle(_ app: URL, version: String) throws {
+    static func validateBundle(_ app: URL, version: String, signingRequirement: String = releaseRequirement) throws {
         let data = try Data(contentsOf: app.appendingPathComponent("Contents/Info.plist"))
         guard let plist = try PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
               plist["CFBundleIdentifier"] as? String == "com.winmackey.app",
               plist["CFBundleShortVersionString"] as? String == version,
               FileManager.default.isExecutableFile(atPath: try executableURL(in: app).path)
         else { throw UpdateInstallFailure.invalidRequest }
+        try verifySignature(of: app, requirement: signingRequirement)
+    }
+
+    static func verifySignature(of app: URL, requirement: String = releaseRequirement) throws {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
-        process.arguments = ["--verify", "--no-strict", app.path]
+        process.arguments = ["--verify", "--deep", "--strict", "-R=" + requirement, app.path]
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
         try process.run()
         process.waitUntilExit()
-        guard process.terminationStatus == 0 else { throw UpdateInstallFailure.invalidRequest }
+        guard process.terminationStatus == 0 else { throw UpdateInstallFailure.unexpectedSigner }
     }
 }
