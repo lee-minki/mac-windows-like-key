@@ -40,6 +40,7 @@ open build/DerivedData/Build/Products/Debug/WinMacKey.app
 - Treat device/profile auto switching as behavior-critical.
 
 ## Agent Rules
+- Track every WinMacKey issue in this repository's GitHub Issues. Search open and closed issues first. Update the existing issue for a recurrence, or open one for a new problem. Record reproduction steps, fixes, verification results, and remaining work there.
 - Any user-visible behavior, setup change, permission change, or workflow change must update docs in the same change.
 - Never auto-commit, auto-push, change git config, or force git operations.
 - Never automate macOS privacy/security setting changes without user approval.

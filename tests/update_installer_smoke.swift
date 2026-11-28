@@ -6,6 +6,7 @@ struct UpdateInstallerSmoke {
     enum Injected: Error { case validation, move, launch }
 
     static func main() async throws {
+        if let status = UpdateInstaller.runHelperIfRequested() { exit(status) }
         if let mode = ProcessInfo.processInfo.environment["WINMACKEY_FIXTURE_MODE"] {
             if mode == "ordinary-relaunch" || mode == "inherited-relaunch" {
                 let environment = ProcessInfo.processInfo.environment
@@ -40,6 +41,24 @@ struct UpdateInstallerSmoke {
         let root = fm.temporaryDirectory.appendingPathComponent("WinMacKey-update-tests-\(UUID().uuidString)")
         try fm.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? fm.removeItem(at: root) }
+
+        // The parent builds the request before staging. The helper decodes it after the copy.
+        let stagedURL = root.appendingPathComponent("Candidate.app", isDirectory: true)
+        let beforeCopy = root.appendingPathComponent("Candidate.app", isDirectory: false)
+        let requestURL = root.appendingPathComponent("request.json")
+        try fm.createDirectory(at: stagedURL, withIntermediateDirectories: false)
+        let helperDirectory = URL(fileURLWithPath: requestURL.path).standardizedFileURL.deletingLastPathComponent()
+        for (url, expected) in [(beforeCopy, true), (stagedURL, true),
+                                (root.appendingPathComponent("Other.app"), false),
+                                (root.appendingPathComponent("other/Candidate.app"), false)] {
+            let request = UpdateInstaller.Request(installed: root.appendingPathComponent("Installed.app"),
+                                                  staged: url, backup: root.appendingPathComponent("Backup.app"),
+                                                  expectedVersion: "9.9.9", parentPID: getpid(), token: "test")
+            try JSONEncoder().encode(request).write(to: requestURL)
+            let decoded = try JSONDecoder().decode(UpdateInstaller.Request.self, from: Data(contentsOf: requestURL))
+            assert(UpdateInstaller.matchesStagedBundle(decoded.staged, in: helperDirectory) == expected)
+        }
+        print("PASS serialized candidate URLs with either directory hint and rejection of other paths")
 
         func fixture(_ name: String) throws -> (URL, URL, URL) {
             let dir = root.appendingPathComponent(name)
@@ -215,6 +234,35 @@ struct UpdateInstallerSmoke {
         signer.waitUntilExit()
         assert(signer.terminationStatus == 0)
         try UpdateInstaller.validateBundle(app, version: "9.9.9")
+        // Exercise the real helper up to acknowledgement; this test process stays alive
+        // and stops the helper while it waits, before any replacement can begin.
+        let handoff = root.appendingPathComponent("handoff", isDirectory: true)
+        try fm.createDirectory(at: handoff, withIntermediateDirectories: false)
+        let candidate = handoff.appendingPathComponent("Candidate.app", isDirectory: true)
+        try fm.copyItem(at: app, to: candidate)
+        let helper = try UpdateInstaller.copyHelper(from: app, into: handoff)
+        let helperBundle = handoff.appendingPathComponent("Installer.app", isDirectory: true)
+        try UpdateInstaller.validateBundle(helperBundle, version: "9.9.9")
+        let applications = URL(fileURLWithPath: "/Applications", isDirectory: true)
+        let request = UpdateInstaller.Request(
+            installed: applications.appendingPathComponent("WinMacKey-fixture-\(UUID()).app", isDirectory: true),
+            staged: candidate, backup: applications.appendingPathComponent(".WinMacKey-backup-\(UUID()).app"),
+            expectedVersion: "9.9.9", parentPID: getpid(), token: UUID().uuidString)
+        let handoffRequest = handoff.appendingPathComponent("request.json")
+        try JSONEncoder().encode(request).write(to: handoffRequest)
+        let child = Process()
+        child.executableURL = helper
+        child.arguments = [UpdateInstaller.helperArgument, handoffRequest.path]
+        try child.run()
+        let armed = handoff.appendingPathComponent("armed")
+        let deadline = ProcessInfo.processInfo.systemUptime + 5
+        while child.isRunning && !fm.fileExists(atPath: armed.path) && ProcessInfo.processInfo.systemUptime < deadline {
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        if child.isRunning { child.terminate() }
+        child.waitUntilExit()
+        assert(content(armed) == request.token)
+        print("PASS copied signed helper bundle acknowledges the staged update before parent exit")
         expectFailure { try UpdateInstaller.validateBundle(app, version: "9.9.8") }
         var alteredPlist = plist
         alteredPlist["CFBundleIdentifier"] = "other.app"
@@ -229,6 +277,6 @@ struct UpdateInstallerSmoke {
         print("PASS staged bundle identity/version/codesign validation (signed temporary fixture)")
         // The successful short-lived fixture exits by itself; no app or HID engine is launched.
         try await Task.sleep(nanoseconds: 500_000_000)
-        print("update_installer_smoke: PASS (17 scenarios; temporary fixtures only)")
+        print("update_installer_smoke: PASS (19 scenarios; temporary fixtures only)")
     }
 }

@@ -310,6 +310,10 @@ hidutil property --matching '{"Product":"Apple Internal Keyboard / Trackpad"}' -
 
 ## 문제 해결
 
+### “업데이트 설치 요청을 검증하지 못했습니다”가 표시돼요
+
+v1.8.5와 v1.8.6에서는 macOS가 앱 번들에서 분리된 설치 도우미의 서명을 검증하는 단계나, 도우미가 임시 앱 폴더 경로 끝의 `/`를 비교하는 단계에서 교체가 중단될 수 있습니다. 메뉴바에서 WinMac Key를 정상 종료하고 공식 DMG의 앱을 응용 프로그램 폴더에 덮어쓴 뒤 다시 실행하세요. 기존 설정과 키보드 프로필은 유지됩니다. 자동 업데이트는 현재 설치된 앱의 도우미를 사용하므로, 수정본으로 처음 넘어갈 때도 수동 교체가 필요할 수 있습니다. [재설치 가이드](REINSTALL_GUIDE.md) · [GitHub 이슈 #8](https://github.com/lee-minki/mac-windows-like-key/issues/8)
+
 ### "Right Command를 눌러도 전환이 안 돼요"
 
 메뉴바 → **Doctor**에서 진단을 실행하세요. 다음 상태를 따로 확인합니다.

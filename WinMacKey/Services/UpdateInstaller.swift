@@ -86,20 +86,33 @@ enum UpdateInstaller {
         let token: String
     }
 
-    /// Copy the helper outside the bundle before the old process terminates.
+    static func matchesStagedBundle(_ staged: URL, in directory: URL) -> Bool {
+        // The directory may not have existed when the parent serialized this URL.
+        staged == directory.appendingPathComponent("Candidate.app", isDirectory: staged.hasDirectoryPath)
+    }
+
+    static let helperBundleName = "Installer.app"
+
+    static func copyHelper(from installed: URL, into directory: URL) throws -> URL {
+        // Developer ID validation requires the executable's enclosing signed bundle.
+        let bundle = directory.appendingPathComponent(helperBundleName, isDirectory: true)
+        try FileManager.default.copyItem(at: installed, to: bundle)
+        return try executableURL(in: bundle)
+    }
+
+    /// Stage both bundles before the old process terminates.
     static func prepareHandoff(installed: URL, candidate: URL, version: String) throws -> URL {
-        guard let executable = Bundle.main.executableURL, !version.isEmpty else {
+        guard !version.isEmpty else {
             throw UpdateInstallFailure.invalidRequest
         }
         let fm = FileManager.default
         let directory = fm.temporaryDirectory.appendingPathComponent("WinMacKey-install-\(UUID().uuidString)")
         try fm.createDirectory(at: directory, withIntermediateDirectories: false,
                                attributes: [.posixPermissions: 0o700])
-        let staged = directory.appendingPathComponent("Candidate.app")
-        let helper = directory.appendingPathComponent("installer")
+        let staged = directory.appendingPathComponent("Candidate.app", isDirectory: true)
         do {
             try fm.copyItem(at: candidate, to: staged)
-            try fm.copyItem(at: executable, to: helper)
+            let helper = try copyHelper(from: installed, into: directory)
             let request = Request(installed: installed, staged: staged,
                                   backup: installed.deletingLastPathComponent().appendingPathComponent(".WinMacKey-backup-\(UUID().uuidString).app"),
                                   expectedVersion: version, parentPID: getpid(), token: UUID().uuidString)
@@ -135,14 +148,16 @@ enum UpdateInstaller {
         let directory = requestURL.deletingLastPathComponent()
         do {
             let request = try JSONDecoder().decode(Request.self, from: Data(contentsOf: requestURL))
+            let helperBundle = directory.appendingPathComponent(helperBundleName, isDirectory: true)
+            let helper = try executableURL(in: helperBundle)
             guard request.parentPID > 1, request.parentPID != getpid(),
                   request.installed.deletingLastPathComponent().path == "/Applications",
                   request.installed.pathExtension == "app",
-                  request.staged == directory.appendingPathComponent("Candidate.app"),
+                  matchesStagedBundle(request.staged, in: directory),
                   request.backup.deletingLastPathComponent() == request.installed.deletingLastPathComponent(),
                   request.backup.lastPathComponent.hasPrefix(".WinMacKey-backup-"),
                   !FileManager.default.fileExists(atPath: request.backup.path),
-                  URL(fileURLWithPath: arguments[0]).standardizedFileURL == directory.appendingPathComponent("installer")
+                  URL(fileURLWithPath: arguments[0]).standardizedFileURL == helper
             else { throw UpdateInstallFailure.invalidRequest }
             try validateBundle(request.staged, version: request.expectedVersion)
             try Data(request.token.utf8).write(to: directory.appendingPathComponent("armed"), options: .atomic)
