@@ -7,12 +7,9 @@
 #   - WinMacKey-v<version>.zip  앱 내 자동 업데이트 채널용
 #   - WinMacKey-v<version>.dmg  팀/외부 배포용
 #
-# Signing:
-#   기본적으로 "WinMacKey Self-Signed" identity로 서명합니다 (Apple Developer ID는 아니지만
-#   동일 identity로 서명된 빌드 간 손쉬운 사용 권한이 영속됩니다).
-#   identity가 없으면 ad-hoc 서명으로 fallback (매 빌드마다 권한 재요청).
-#   영구 셋업: ./scripts/setup-signing.sh
-#   override:  SIGN_IDENTITY="<name>" ./scripts/release.sh ...
+# GitHub publication requires the established Developer ID, Apple notarization
+# and update signatures. --no-release permits local development packaging.
+# SIGN_IDENTITY can select an available identity explicitly.
 #
 # Prerequisites:
 #   - gh CLI (brew install gh) + gh auth login 완료 (GitHub Release 업로드 시)
@@ -33,7 +30,7 @@ PRODUCT_NAME="WinMacKey"
 
 # Developer ID Application 인증서가 있으면 우선 사용 (notarization 가능), 없으면 self-signed fallback.
 if [ -z "${SIGN_IDENTITY:-}" ]; then
-    DEV_ID_LINE="$(security find-identity -v -p codesigning 2>/dev/null | grep 'Developer ID Application' | head -1)"
+    DEV_ID_LINE="$(security find-identity -v -p codesigning | awk '/Developer ID Application:.*\(H825VTJ47P\)/ && !found {print; found=1}')"
     if [ -n "$DEV_ID_LINE" ]; then
         SIGN_IDENTITY="$(printf '%s\n' "$DEV_ID_LINE" | sed -E 's/^[^"]*"([^"]*)".*$/\1/')"
     else
@@ -146,6 +143,21 @@ echo "🚀 WinMac Key v${VERSION} 릴리스 시작"
 echo "   🔐 서명: $SIGN_MODE"
 echo ""
 
+if [ "$SKIP_RELEASE" -eq 0 ]; then
+    if [ "$IS_DEVELOPER_ID" -ne 1 ]; then
+        echo "정식 배포에는 기존 WinMac Key Developer ID 서명이 필요합니다." >&2
+        exit 1
+    fi
+    if [ -n "$(git -C "$PROJECT_DIR" status --porcelain)" ]; then
+        echo "정식 배포에는 검증할 커밋과 일치하는 깨끗한 체크아웃이 필요합니다." >&2
+        exit 1
+    fi
+    if [ ! -r "$UPDATE_SIGN_KEY" ]; then
+        echo "정식 배포용 업데이트 서명 키를 찾을 수 없습니다." >&2
+        exit 1
+    fi
+fi
+
 # Clean build directory
 rm -rf "$BUILD_DIR"
 mkdir -p "$BUILD_DIR"
@@ -183,6 +195,12 @@ echo "      Authority:              ${APP_AUTHORITY:-<none — ad-hoc>}"
 echo "      Designated Requirement: ${APP_DR:-<unknown>}"
 echo ""
 
+# Match the Developer ID branch of the official v1.8.6 designated requirement.
+if [ "$SKIP_RELEASE" -eq 0 ]; then
+    RELEASE_REQUIREMENT='anchor apple generic and identifier "com.winmackey.app" and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = "H825VTJ47P"'
+    codesign --verify --deep --strict -R="$RELEASE_REQUIREMENT" "$APP_PATH"
+fi
+
 # ── 공증 — 앱 (Developer ID 빌드만) ──────────────────────────────────────────
 # notarytool 은 .app 직접 제출 불가 → 임시 zip 제출 후 ticket 을 .app 에 staple.
 # 이후 ZIP/DMG 는 staple 된 .app 으로 만들어진다.
@@ -197,6 +215,10 @@ if [ "$IS_DEVELOPER_ID" -eq 1 ]; then
         echo "   ✅ 앱 공증 + staple 완료"
         echo ""
     else
+        if [ "$SKIP_RELEASE" -eq 0 ]; then
+            echo "정식 배포용 Apple 공증 프로필을 사용할 수 없습니다." >&2
+            exit 1
+        fi
         echo "⚠️  공증 프로필 '$NOTARY_PROFILE' 없음 — 서명만 하고 공증 건너뜀"
         echo ""
         IS_DEVELOPER_ID=0
@@ -207,8 +229,7 @@ fi
 ZIP_NAME="${PRODUCT_NAME}-v${VERSION}.zip"
 ZIP_PATH="${BUILD_DIR}/${ZIP_NAME}"
 echo "🗜️  ZIP 생성 중..."
-cd "${BUILD_DIR}/Build"
-zip -r "${ZIP_PATH}" "${PRODUCT_NAME}.app" --quiet
+ditto -c -k --keepParent "$APP_PATH" "$ZIP_PATH"
 echo "   ✅ ${ZIP_NAME} ($(du -h "${ZIP_PATH}" | cut -f1))"
 cd "$PROJECT_DIR"
 echo ""
@@ -221,7 +242,7 @@ STAGING="${BUILD_DIR}/dmg-staging"
 echo "💿 DMG 생성 중..."
 rm -rf "$STAGING"
 mkdir -p "$STAGING"
-cp -R "$APP_PATH" "$STAGING/"
+ditto "$APP_PATH" "$STAGING/${PRODUCT_NAME}.app"
 ln -s /Applications "$STAGING/Applications"
 
 # 빌드 산출물에 남아 있는 quarantine 흔적 제거 (있다면)
@@ -268,6 +289,12 @@ if [ -f "$UPDATE_SIGN_KEY" ]; then
         echo "   brew install openssl@3"
         exit 1
     fi
+    embedded_key="$(sed -nE 's/.*static let updateSigningPublicKeyBase64: String = "([^"]+)".*/\1/p' "$PROJECT_DIR/WinMacKey/Services/UpdateService.swift")"
+    signing_public_key="$("$ED_OPENSSL" pkey -in "$UPDATE_SIGN_KEY" -pubout -outform DER | tail -c 32 | base64)"
+    if [ "$signing_public_key" != "$embedded_key" ]; then
+        echo "배포 키의 공개키가 앱의 업데이트 검증 키와 일치하지 않습니다." >&2
+        exit 1
+    fi
     echo "✍️  Ed25519 서명 생성 중 ($($ED_OPENSSL version))..."
     for asset in "$ZIP_PATH" "$DMG_PATH"; do
         sig_path="${asset}.sig"
@@ -307,32 +334,34 @@ if [ "$SKIP_RELEASE" -eq 1 ]; then
     exit 0
 fi
 
+# Verify the packaged bytes that users will actually download.
+verify_packaged_app() {
+    local app="$1"
+    codesign --verify --deep --strict -R="$RELEASE_REQUIREMENT" "$app"
+    xcrun stapler validate "$app"
+    spctl --assess --type execute "$app"
+    cmp "$APP_PATH/Contents/Info.plist" "$app/Contents/Info.plist"
+    cmp "$APP_PATH/Contents/MacOS/$PRODUCT_NAME" "$app/Contents/MacOS/$PRODUCT_NAME"
+}
+VERIFY_DIR="$(mktemp -d "$BUILD_DIR/verify.XXXXXX")"
+ditto -x -k "$ZIP_PATH" "$VERIFY_DIR/zip"
+verify_packaged_app "$VERIFY_DIR/zip/$PRODUCT_NAME.app"
+xcrun stapler validate "$DMG_PATH"
+mkdir "$VERIFY_DIR/dmg"
+(
+    hdiutil attach -readonly -nobrowse -mountpoint "$VERIFY_DIR/dmg" "$DMG_PATH"
+    trap 'hdiutil detach "$VERIFY_DIR/dmg"' EXIT
+    verify_packaged_app "$VERIFY_DIR/dmg/$PRODUCT_NAME.app"
+)
+
 # ── GitHub Release ────────────────────────────────────────────────────────────
 echo "📦 GitHub Release v${VERSION} 생성 중..."
 
-RELEASE_ASSETS=("${ZIP_PATH}" "${DMG_PATH}")
+(cd "$BUILD_DIR" && shasum -a 256 "$ZIP_NAME" "$DMG_NAME" "$ZIP_NAME.sig" "$DMG_NAME.sig" > SHA256SUMS.txt)
+RELEASE_ASSETS=("$ZIP_PATH" "$DMG_PATH" "$BUILD_DIR/SHA256SUMS.txt")
 for sig in "${SIG_FILES[@]:-}"; do
     [ -n "$sig" ] && RELEASE_ASSETS+=("$sig")
 done
-
-# Gatekeeper 안내 — 공증 빌드면 경고 없음, 아니면 우회 안내.
-if [ "$IS_DEVELOPER_ID" -eq 1 ]; then
-    GATEKEEPER_NOTE="### ✅ 설치 안내
-
-이 빌드는 Apple 공증(notarized)되어 별도 경고 없이 바로 열립니다.
-DMG 를 열고 \`WinMacKey.app\` 을 Applications 로 드래그한 뒤 실행하세요."
-else
-    GATEKEEPER_NOTE="### ⚠️ 최초 실행 안내 (Apple 미서명 빌드)
-
-이 빌드는 Apple 서명/공증이 없습니다.
-처음 실행할 때 macOS Gatekeeper 가 \"확인되지 않은 개발자\" 경고를 띄울 수 있습니다.
-
-**해결 방법 (둘 중 하나, 한 번만):**
-1. Applications 에서 \`WinMacKey.app\` **우클릭 → 열기 → 다시 \"열기\"** 클릭
-2. 또는 터미널에서: \`xattr -dr com.apple.quarantine /Applications/WinMacKey.app\`
-
-한 번 허용하면 이후 실행은 정상 동작합니다."
-fi
 
 # 현재 HEAD를 명시적으로 target으로 지정 — gh release create는 기본적으로
 # default branch (main)에 tag를 생성하므로 feature 브랜치에서 release할 때 필수.
@@ -351,7 +380,8 @@ gh release create "v${VERSION}" \
 - \`${DMG_NAME}\` : 일반 사용자 (드래그 & 드롭 설치)
 - \`${ZIP_NAME}\` : 앱 내 자동 업데이트용
 
-${GATEKEEPER_NOTE}"
+### 설치
+기존 앱을 정상 종료하고 DMG의 WinMacKey.app을 응용 프로그램 폴더에 복사한 뒤 실행하세요."
 
 echo ""
 echo "🎉 릴리스 v${VERSION} 완료!"

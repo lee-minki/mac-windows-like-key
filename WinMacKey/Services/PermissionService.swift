@@ -51,17 +51,25 @@ class PermissionService: ObservableObject {
     }
 
     /// 권한 요청 프롬프트 표시 (시스템 다이얼로그)
-    func requestAccessibilityPermission() {
+    func requestAccessibilityPermission(openSettings: Bool = false) {
+        guard !checkAccessibilityPermission() else { return }
         let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
         AXIsProcessTrustedWithOptions(options)
 
-        // 권한 변경 후 상태 업데이트를 위해 폴링
-        startAccessibilityPolling()
+        if openSettings && !checkAccessibilityPermission() {
+            openAccessibilitySettings()
+        } else {
+            startAccessibilityPolling()
+        }
     }
 
     func requestInputMonitoringPermission() {
-        _ = CGRequestListenEventAccess()
-        openInputMonitoringSettings()
+        guard !checkInputMonitoringPermission() else { return }
+        if CGRequestListenEventAccess() {
+            checkInputMonitoringPermission()
+        } else {
+            openInputMonitoringSettings()
+        }
     }
 
     /// 시스템 설정의 손쉬운 사용 패널 열기

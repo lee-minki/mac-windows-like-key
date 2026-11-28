@@ -214,8 +214,7 @@ struct SetupCheckView: View {
     private func perform(_ issue: SetupIssue) {
         switch issue.kind {
         case .accessibility:
-            appState.permissionService.requestAccessibilityPermission()
-            appState.permissionService.openAccessibilitySettings()
+            appState.permissionService.requestAccessibilityPermission(openSettings: true)
         case .inputMonitoring:
             appState.permissionService.requestInputMonitoringPermission()
         case .capsLockSwitch, .inputSourceShortcut:
@@ -320,7 +319,9 @@ enum ApplicationMover {
         let shouldOffer = path.hasPrefix("/Volumes/")
             || path.hasPrefix(downloads + "/")
             || path.hasPrefix(desktop + "/")
-        guard shouldOffer else { return }
+        let destURL = SingleInstanceGuard.canonicalBundleURL
+        guard shouldOffer, !fm.fileExists(atPath: destURL.path),
+              (try? UpdateInstaller.verifySignature(of: bundleURL)) != nil else { return }
 
         NSApp.activate(ignoringOtherApps: true)
         let alert = NSAlert()
@@ -330,12 +331,7 @@ enum ApplicationMover {
         alert.addButton(withTitle: "나중에")
         guard alert.runModal() == .alertFirstButtonReturn else { return }
 
-        let destURL = URL(fileURLWithPath: "/Applications")
-            .appendingPathComponent(bundleURL.lastPathComponent)
         do {
-            if fm.fileExists(atPath: destURL.path) {
-                try? fm.trashItem(at: destURL, resultingItemURL: nil)  // 이전 설치본 정리
-            }
             try fm.copyItem(at: bundleURL, to: destURL)
 
             let config = NSWorkspace.OpenConfiguration()

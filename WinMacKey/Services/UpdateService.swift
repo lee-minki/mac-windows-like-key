@@ -47,6 +47,7 @@ class UpdateService: ObservableObject {
     /// 업데이트 확인 (GitHub Releases API 사용)
     @MainActor
     func checkForUpdates() async {
+        guard !isCheckingForUpdates, !isDownloading else { return }
         isCheckingForUpdates = true
         error = nil
         
@@ -108,7 +109,11 @@ class UpdateService: ObservableObject {
                 }
             }
 
-            updateAvailable = isNewerVersion(latestVersionString, than: currentVersion)
+            // A local build may already advertise the version that just shipped.
+            let canRepairCurrentInstall = latestVersionString == currentVersion
+                && Bundle.main.bundleURL.path == UpdateInstaller.installationPath
+                && (try? UpdateInstaller.verifySignature(of: Bundle.main.bundleURL)) == nil
+            updateAvailable = isNewerVersion(latestVersionString, than: currentVersion) || canRepairCurrentInstall
             
         } catch {
             self.error = .networkError
@@ -139,8 +144,9 @@ class UpdateService: ObservableObject {
     func downloadAndInstall() async {
         // 위치 가드: /Applications/ 안에서만 자동 업데이트 허용
         // 다른 위치(Downloads, Desktop 등)에서 실행 중이면 업데이트 후에도 표준 위치에 중복본이 남음
+        guard !isCheckingForUpdates, !isDownloading else { return }
         let bundlePath = Bundle.main.bundleURL.path
-        guard bundlePath.hasPrefix("/Applications/") else {
+        guard bundlePath == UpdateInstaller.installationPath else {
             error = .notInApplicationsFolder(bundlePath)
             return
         }
@@ -252,26 +258,7 @@ class UpdateService: ObservableObject {
             throw UpdateError.installFailed("버전 불일치: release '\(expectedVersion)', .app '\(actualVersion)'")
         }
 
-        // 5. codesign --verify round-trip — 서명이 valid on disk 인지 확인
-        let verifyTask = Process()
-        verifyTask.launchPath = "/usr/bin/codesign"
-        verifyTask.arguments = ["--verify", "--no-strict", appURL.path]
-        verifyTask.standardOutput = Pipe()
-        let errPipe = Pipe()
-        verifyTask.standardError = errPipe
-        do {
-            try verifyTask.run()
-            verifyTask.waitUntilExit()
-            if verifyTask.terminationStatus != 0 {
-                let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
-                let errText = String(data: errData, encoding: .utf8) ?? "(no stderr)"
-                throw UpdateError.installFailed("codesign --verify 실패: \(errText.prefix(200))")
-            }
-        } catch let updateErr as UpdateError {
-            throw updateErr
-        } catch {
-            throw UpdateError.installFailed("codesign 실행 실패: \(error.localizedDescription)")
-        }
+        try UpdateInstaller.verifySignature(of: appURL)
 
         // 6. 통과 — 로그
         // (LogService 가 main actor 라 여기서 직접 호출은 회피, caller 가 로그)
@@ -530,7 +517,7 @@ enum UpdateError: LocalizedError {
         case .installFailed(let reason):
             return "설치 실패: \(reason)"
         case .notInApplicationsFolder(let path):
-            return "자동 업데이트는 /Applications/ 폴더에서 실행 중일 때만 가능합니다. 현재 위치: \(path) — 앱을 /Applications/로 옮긴 뒤 다시 시도하세요."
+            return "자동 업데이트는 /Applications/WinMacKey.app에서 실행 중일 때만 가능합니다. 현재 위치: \(path) — 앱을 /Applications/로 옮긴 뒤 다시 시도하세요."
         case .signatureMissing:
             return "이 릴리스에 서명 파일(.sig)이 없습니다. 검증 없이 설치하지 않습니다."
         case .signatureInvalid(let reason):
