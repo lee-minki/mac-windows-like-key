@@ -19,7 +19,7 @@
 2. **`flushBufferedKeyEvents` 의 `usleep(5_000)` 및 버퍼 타이밍(100/180/20/30ms)을 순진하게
    바꾸지 말 것.** 이 줄이 **P10 · P13 · P14 의 진앙**이다. 변경은 반드시 하네스 게이트
    (순서·간격 스모크 + Word/SSH/VDI 수동 체크리스트)를 거친다.
-3. **GUI 토글은 macOS SymbolicHotKey 60 (⌃Space '이전 입력 소스 선택')에 의존한다.** 이게
+3. **단축키를 사용하는 GUI 경로는 macOS SymbolicHotKey 60 (⌃Space '이전 입력 소스 선택')에 의존한다.** 이게
    꺼져 있으면 한/영이 침묵한다. `DoctorService` 가 감지·안내한다.
 4. **합성 이벤트에는 반드시 `syntheticEventMarker`(WINK, 0x57494E4B) 를 찍는다.** 안 찍으면
    `KeyInterceptor` 탭이 자기가 주입한 이벤트를 재처리/재매핑한다. (`InputSourceManager.post`)
@@ -76,7 +76,11 @@ onInputSourceToggle:
 - 트레이드오프: 포커스 앱의 텍스트 컨텍스트 갱신이 늦을 때 첫 글자가 이전 IME 로 새는 문제를 줄이되,
   SSH escape 안전을 위해 control chord/paste/ESC 계열은 즉시 통과시킨다.
 
-### (C) 그 외 GUI — TextEdit · Notes · 브라우저 · 일반 Electron/IDE
+### (C) 로컬 GUI
+
+1.8.8의 로컬 Chrome·App Store에서 설정된 두 소스가 ABC·두벌식이고 현재 소스가 그중 하나이면, F16 한 번에 왼쪽 Control과 Space의 누름·뗌을 시스템 단축키 순서로 전송한다. 전환 직후의 입력은 잠시 보류한다. 원래 소스로 돌아오는 현상과 첫 글자 조합은 같은 입력칸에서 따로 확인한다. [이슈 #12](https://github.com/lee-minki/mac-windows-like-key/issues/12)
+
+#### 시스템 단축키를 사용하는 앱과 입력 소스 조합
 - `toggleViaKeyboardShortcut()` = **Control+Space 합성**(조합버퍼 auto-commit + 메뉴바 갱신).
 - `StateManager.startPollingForInputSourceChange`(`:107`): 20×2ms(≈40–80ms) 폴링으로 입력소스
   변경 검증 → 실패 시 **Control+Space 재시도** → 그래도 실패 시 **`toggleDirectly()`(TIS)로 폴백**.

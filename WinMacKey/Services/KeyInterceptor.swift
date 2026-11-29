@@ -91,6 +91,54 @@ class KeyInterceptor: ObservableObject {
     //   4. 위 메서드 각각의 시작부에 `assert(Thread.isMainThread, ...)` 로 contract 명문화 — DEBUG 에서
     //      위반 시 즉시 crash. RELEASE 에선 무시(성능 영향 0).
     // 향후 `@MainActor` 격리로 컴파일러 enforce 하는 것은 별도 Swift 6 마이그레이션 PR (audit B).
+    // Preserve the old IME until Chrome can consume ordinary keys that were
+    // passed through or replayed immediately before the next F16.
+    private(set) var localSwitchNotBefore: UInt64 = 0
+    // Hold only the focused accessibility object, never its value, selection
+    // or title. A changed object can be another field in the very same window.
+    #if WINMACKEY_LOCAL_GUI_REPLAY_TEST
+    private typealias LocalReplayFocus = Probe.Focus
+    #else
+    private struct LocalReplayFocus {
+        let application: NSRunningApplication
+        let element: AXUIElement
+        let initialClickCount: UInt64
+
+        static var clickCount: UInt64 {
+            [.leftMouseDown, .rightMouseDown, .otherMouseDown].reduce(0) {
+                $0 + UInt64(CGEventSource.counterForEventType(.hidSystemState, eventType: $1))
+            }
+        }
+
+        static func focusedElement(pid: pid_t, timeout: Float) -> (AXError, AXUIElement?) {
+            let app = AXUIElementCreateApplication(pid)
+            AXUIElementSetMessagingTimeout(app, timeout)
+            var value: CFTypeRef?
+            let status = AXUIElementCopyAttributeValue(app, kAXFocusedUIElementAttribute as CFString, &value)
+            guard status == .success, let value, CFGetTypeID(value) == AXUIElementGetTypeID() else {
+                return (status, nil)
+            }
+            return (status, unsafeDowncast(value, to: AXUIElement.self))
+        }
+
+        init?(_ application: NSRunningApplication) {
+            self.application = application
+            initialClickCount = Self.clickCount
+            guard let element = Self.focusedElement(pid: application.processIdentifier, timeout: 0.008).1 else { return nil }
+            self.element = element
+        }
+
+        func matches(timeout: Float = 0.008) -> Bool? {
+            guard application.isActive, !application.isTerminated else { return false }
+            let (status, current) = Self.focusedElement(pid: application.processIdentifier, timeout: timeout)
+            if status == .cannotComplete { return nil }
+            guard let current else { return false }
+            return CFEqual(current, element)
+        }
+    }
+    #endif
+    private var pendingFocusRead = false
+    private var localReplayFocus: LocalReplayFocus?
     private var bufferedReplayWindow: BufferedReplayWindow = .none
     private var bufferedReplayStartedAt: UInt64 = 0
 
@@ -156,6 +204,7 @@ class KeyInterceptor: ObservableObject {
     private let logger = Logger(subsystem: "com.winmackey.app", category: "KeyInterceptor")
 
     // 한영전환 콜백
+    var onLocalSwitchBufferTimeout: (() -> Void)?
     var onInputSourceToggle: (() -> Void)?
 
     // 이벤트 콜백
@@ -470,6 +519,34 @@ class KeyInterceptor: ObservableObject {
         )
     }
 
+    func bindLocalInputBuffer(to application: NSRunningApplication?) -> Bool {
+        guard bufferedReplayWindow == .inputSourceCommit,
+              let application, let focus = LocalReplayFocus(application) else { return false }
+        localReplayFocus = focus
+        // The scoped chord may wait for prior typing, then for the IME to
+        // settle. StateManager releases at or before its 150ms deadline.
+        scheduleBufferedReplayFlush(after: 0.165, reason: "local-switch-timeout")
+        return true
+    }
+
+    func localBufferIsStillFocused() -> Bool {
+        guard let focus = localReplayFocus, focus.application.isActive else { return false }
+        // While the keyboard is held, no buffered navigation key has reached
+        // the app. A pointer action may already have moved the insertion point.
+        return LocalReplayFocus.clickCount == focus.initialClickCount || focus.matches() == true
+    }
+
+    func cancelLocalInputBufferIfAppChanged() {
+        if let focus = localReplayFocus, !focus.application.isActive {
+            flushBufferedKeyEvents(reason: "local-focus-changed")
+        }
+    }
+
+    func endUnconfirmedInputSourceCommitWindow() {
+        guard bufferedReplayWindow == .inputSourceCommit else { return }
+        flushBufferedKeyEvents(reason: "local-switch-unconfirmed")
+    }
+
     func failInputSourceCommitWindow() {
         assert(Thread.isMainThread, "failInputSourceCommitWindow must run on main thread (buffered replay contract)")
         guard bufferedReplayWindow == .inputSourceCommit else { return }
@@ -493,6 +570,13 @@ class KeyInterceptor: ObservableObject {
     
     /// C-style CGEventTap 콜백.
     /// 탭/합성-이벤트 admin만 처리하고, 실제 로직은 interceptor 인스턴스 메서드에 위임한다.
+    #if WINMACKEY_LOCAL_GUI_REPLAY_TEST
+    func feed(_ event: CGEvent) {
+        if let result = Self.handleEvent(proxy: OpaquePointer(bitPattern: 1)!, type: event.type, event: event, refcon: nil) {
+            Probe.record(result.takeUnretainedValue(), via: "pass")
+        }
+    }
+    #endif
     private static func handleEvent(
         proxy: CGEventTapProxy,
         type: CGEventType,
@@ -561,7 +645,13 @@ class KeyInterceptor: ObservableObject {
             if !isRepeat && !triggerKeyPressed {
                 triggerKeyPressed = true
                 logger.info("⚡️ Trigger key (F16) detected (VDI=\(self.isVdiAppFocused), Remote=\(self.isRemoteMacAppFocused))")
-                onInputSourceToggle?()
+                if localReplayFocus != nil {
+                    // A second tap belongs after every character already in
+                    // this buffer. Keep its boundary internal; never post F16.
+                    bufferedKeyEvents.append(event)
+                } else {
+                    onInputSourceToggle?()
+                }
             }
         } else {
             // keyUp
@@ -605,7 +695,15 @@ class KeyInterceptor: ObservableObject {
 
         logEvent(finalEvent, startTime: startTime, originalKey: keyCode, mappedKey: mappedKeyCode)
 
+        cancelLocalInputBufferIfAppChanged()
         if shouldBufferMappedEvent(finalEvent, mappedKeyCode: mappedKeyCode) {
+            if localReplayFocus != nil && finalEvent.flags.contains(.maskControl),
+               !CGEventSource.keyState(.hidSystemState, key: CGKeyCode(kVK_Control)),
+               !CGEventSource.keyState(.hidSystemState, key: CGKeyCode(kVK_RightControl)) {
+                // Session-posted Control is WinMacKey's, not a hardware
+                // modifier on the user's fast next character.
+                finalEvent.flags.subtract([.maskControl, CGEventFlags(rawValue: 0x00000001)])
+            }
             bufferKeyEvent(finalEvent)
             return nil
         }
@@ -614,6 +712,7 @@ class KeyInterceptor: ObservableObject {
             flushBufferedKeyEvents(reason: "terminal-settle-bypass")
         }
 
+        noteTypingDelivery(finalEvent, mappedKeyCode: mappedKeyCode)
         if finalEvent !== event {
             return Unmanaged.passRetained(finalEvent)
         }
@@ -668,9 +767,11 @@ class KeyInterceptor: ObservableObject {
     private func bufferKeyEvent(_ event: CGEvent) {
         assert(Thread.isMainThread, "bufferKeyEvent must run on main thread (buffered replay contract)")
         bufferedKeyEvents.append(event)
+        // The deadline limits this queue. Flushing an eight-event typing burst
+        // before our synthetic Control is released would expose shortcuts.
+        if localReplayFocus != nil { return }
         let limit = bufferedReplayWindow == .terminalInputSourceSettle
-            ? maxTerminalSettleBufferedEventCount
-            : maxBufferedEventCount
+            ? maxTerminalSettleBufferedEventCount : maxBufferedEventCount
         if bufferedKeyEvents.count >= limit {
             flushBufferedKeyEvents(reason: "buffer-limit")
         }
@@ -684,6 +785,12 @@ class KeyInterceptor: ObservableObject {
             return !isTerminalAppFocused
         case .terminalInputSourceSettle:
             return isTerminalAppFocused && isTerminalSettleBufferEligible(event, mappedKeyCode: mappedKeyCode)
+        }
+    }
+
+    private func noteTypingDelivery(_ event: CGEvent, mappedKeyCode: Int64) {
+        if isTerminalSettleBufferEligible(event, mappedKeyCode: mappedKeyCode) {
+            localSwitchNotBefore = DispatchTime.now().uptimeNanoseconds + 25_000_000
         }
     }
 
@@ -727,12 +834,44 @@ class KeyInterceptor: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + timeout, execute: workItem)
     }
 
-    private func flushBufferedKeyEvents(reason: String) {
+    private func flushBufferedKeyEvents(reason: String, verifiedFocus: Bool? = nil) {
         assert(Thread.isMainThread, "flushBufferedKeyEvents must run on main thread (buffered replay contract)")
         bufferedFlushWorkItem?.cancel()
         bufferedFlushWorkItem = nil
+        if reason == "local-switch-timeout", localReplayFocus != nil, verifiedFocus == nil {
+            // An overloaded main run loop may run this wall-clock deadline
+            // before StateManager resumes its own timer. Balance the chord first.
+            onLocalSwitchBufferTimeout?()
+        }
 
+        var fieldMatches = verifiedFocus
+        if let focus = localReplayFocus, !bufferedKeyEvents.isEmpty, fieldMatches == nil {
+            if pendingFocusRead && focus.application.isActive { return }
+            fieldMatches = focus.matches()
+            if fieldMatches == nil {
+                // App Store can take longer than 8ms while refreshing search
+                // suggestions. Verify on a worker with a bounded timeout; the
+                // main run loop continues buffering the user's next keys.
+                pendingFocusRead = true
+                let windowStart = bufferedReplayStartedAt
+                let clicks = LocalReplayFocus.clickCount
+                DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                    let same = focus.matches(timeout: 0.080) == true
+                    DispatchQueue.main.async {
+                        guard let self, self.bufferedReplayStartedAt == windowStart,
+                              self.localReplayFocus != nil else { return }
+                        self.pendingFocusRead = false
+                        let sameContext = same && focus.application.isActive && LocalReplayFocus.clickCount == clicks
+                        self.flushBufferedKeyEvents(reason: reason, verifiedFocus: sameContext)
+                    }
+                }
+                return
+            }
+        }
+        pendingFocusRead = false
         let activeWindow = bufferedReplayWindow
+        let focus = localReplayFocus
+        localReplayFocus = nil
         guard activeWindow != .none else { return }
         bufferedReplayWindow = .none
         bufferedReplayStartedAt = 0
@@ -741,9 +880,46 @@ class KeyInterceptor: ObservableObject {
         let events = bufferedKeyEvents
         bufferedKeyEvents.removeAll()
 
+        if let focus, fieldMatches == false {
+            releaseOnlyPreviouslyDeliveredKeys(events[...], in: focus)
+            return
+        }
+        var checkFieldAfterCommand = false
         for (i, event) in events.enumerated() {
+            if let focus {
+                let code = Int(event.getIntegerValueField(.keyboardEventKeycode))
+                let boundary = event.type == .keyDown && code == triggerKeyCode
+                if !focus.application.isActive || (checkFieldAfterCommand && focus.matches() != true) {
+                    releaseOnlyPreviouslyDeliveredKeys(events[i...], in: focus)
+                    return
+                }
+                if boundary {
+                    onInputSourceToggle?()
+                    let following = events.dropFirst(i + 1)
+                    if bufferedReplayWindow == .inputSourceCommit {
+                        // The second request may have fallen back to the standard
+                        // shortcut. Keep all following events with their owner.
+                        if localReplayFocus == nil { localReplayFocus = focus }
+                        bufferedKeyEvents.append(contentsOf: following)
+                    } else {
+                        releaseOnlyPreviouslyDeliveredKeys(following, in: focus)
+                    }
+                    return
+                }
+                if event.type == .keyDown {
+                    checkFieldAfterCommand = !event.flags.intersection([.maskCommand, .maskControl, .maskAlternate]).isEmpty ||
+                        [kVK_Tab, kVK_Return, kVK_ANSI_KeypadEnter, kVK_Escape].contains(code)
+                }
+            }
             event.setIntegerValueField(.eventSourceUserData, value: Self.syntheticEventMarker)
+            #if WINMACKEY_LOCAL_GUI_REPLAY_TEST
+            Probe.record(event, via: "replay")
+            #else
             event.post(tap: .cgSessionEventTap)
+            #endif
+            if activeWindow == .inputSourceCommit {
+                noteTypingDelivery(event, mappedKeyCode: event.getIntegerValueField(.keyboardEventKeycode))
+            }
             // v1.6.2: 0.5ms → 5ms (P13 fix · Microsoft Word for Mac 등 느린 IME 가 burst replay 의
             // 일부 키를 drop 하던 증상 — "한 글자씩 씹힘" — 해소. 5ms 면 5키 replay 가 20ms 로 인지 불가.
             // 더 늦추면 인지 가능 영역 진입.)
@@ -755,10 +931,36 @@ class KeyInterceptor: ObservableObject {
         logger.info("Replayed \(events.count) buffered key events (\(activeWindow.rawValue), \(reason))")
     }
 
+    // Discard text aimed at a field which is no longer focused. An up whose
+    // down passed before we began buffering still belongs to the original app.
+    private func releaseOnlyPreviouslyDeliveredKeys(_ events: ArraySlice<CGEvent>, in focus: LocalReplayFocus) {
+        guard !focus.application.isTerminated else { return }
+        var withheld = Set<Int64>()
+        for event in events {
+            let code = event.getIntegerValueField(.keyboardEventKeycode)
+            if event.type == .keyDown && event.getIntegerValueField(.keyboardEventAutorepeat) == 0 {
+                withheld.insert(code)
+            } else if event.type == .keyUp, withheld.remove(code) == nil {
+                event.setIntegerValueField(.eventSourceUserData, value: Self.syntheticEventMarker)
+                #if WINMACKEY_LOCAL_GUI_REPLAY_TEST
+                Probe.record(event, via: "origin")
+                #else
+                event.postToPid(focus.application.processIdentifier)
+                #endif
+            }
+        }
+        logger.info("Local input buffer ended after its focused field changed")
+    }
+
     private func cancelPendingBufferedReplay(dropBufferedEvents: Bool = false) {
         assert(Thread.isMainThread, "cancelPendingBufferedReplay must run on main thread (buffered replay contract)")
         bufferedFlushWorkItem?.cancel()
         bufferedFlushWorkItem = nil
+        if dropBufferedEvents, let focus = localReplayFocus {
+            releaseOnlyPreviouslyDeliveredKeys(bufferedKeyEvents[...], in: focus)
+        }
+        pendingFocusRead = false
+        localReplayFocus = nil
         bufferedReplayWindow = .none
         bufferedReplayStartedAt = 0
         if dropBufferedEvents {

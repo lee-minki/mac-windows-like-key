@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ---
 
+## [1.8.8] — 2026-11-29
+
+### Fixed
+
+- 로컬 Chrome과 App Store에서 ABC와 두벌식을 오갈 때 오른쪽 Command가 왼쪽 Control과 Space의 누름·뗌을 실제 단축키 순서로 전달합니다. 전환 직후 원래 언어로 돌아오는 현상과 첫 글자 입력을 확인하는 절차를 추가했습니다. [이슈 #12](https://github.com/lee-minki/mac-windows-like-key/issues/12)
+
+---
+
 ## [1.8.7] — 2026-11-29
 
 ### Changed

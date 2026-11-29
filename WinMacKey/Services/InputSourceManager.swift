@@ -16,6 +16,38 @@ struct InputSourceInfo: Identifiable, Codable, Equatable, Hashable {
     }
 }
 
+/// Each hold is measured from the edge actually posted. Delayed main-run-loop
+/// wakeups must not compress the remaining edges into a single instant.
+final class LocalInputShortcut {
+    enum Edge { case controlDown, spaceDown, spaceUp, controlUp }
+    private let post: (Edge) -> Void
+    private var next: Edge? = .controlDown
+    private var due: UInt64 = 0
+
+    init(post: @escaping (Edge) -> Void) { self.post = post }
+    var finished: Bool { next == nil }
+    var hasSentSpace: Bool { next == .spaceUp || next == .controlUp || next == nil }
+    func willPressSpace(at now: UInt64) -> Bool { next == .spaceDown && now >= due }
+
+    func advance(at now: UInt64) {
+        guard let edge = next, now >= due else { return }
+        switch edge {
+        case .controlDown: next = .spaceDown; due = now + 24_000_000
+        case .spaceDown: next = .spaceUp; due = now + 23_000_000
+        case .spaceUp: next = .controlUp; due = now + 16_000_000
+        case .controlUp: next = nil
+        }
+        post(edge)
+    }
+
+    func cancel() {
+        let pending = next
+        next = nil
+        if pending == .spaceUp { post(.spaceUp) }
+        if pending == .spaceDown || pending == .spaceUp || pending == .controlUp { post(.controlUp) }
+    }
+}
+
 /// TIS (Text Input Sources) API 래퍼
 /// 범용 언어 페어 토글을 지원합니다 (한/영, 日/英, 中/英 등 모든 조합).
 class InputSourceManager {
@@ -151,6 +183,35 @@ class InputSourceManager {
         post(event: controlUp)
 
         logger.info("Toggle: posted Control down + Space down/up + Control up")
+    }
+
+    /// Prepare all four edges before sending any modifier. The device-specific
+    /// left Control bit accompanies the generic Control flag on a physical Mac.
+    func makeLocalInputShortcut() -> LocalInputShortcut? {
+        guard let source = CGEventSource(stateID: .hidSystemState),
+              let ctrlDown = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(kVK_Control), keyDown: true),
+              let spaceDown = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(kVK_Space), keyDown: true),
+              let spaceUp = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(kVK_Space), keyDown: false),
+              let ctrlUp = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(kVK_Control), keyDown: false)
+        else { return nil }
+        let leftControl = CGEventFlags.maskControl.union(CGEventFlags(rawValue: 0x00000001))
+        ctrlDown.type = .flagsChanged
+        ctrlUp.type = .flagsChanged
+        ctrlDown.flags = leftControl
+        spaceDown.flags = leftControl
+        spaceUp.flags = leftControl
+        ctrlUp.flags = []
+        return LocalInputShortcut { edge in
+            let event: CGEvent
+            switch edge {
+            case .controlDown: event = ctrlDown
+            case .spaceDown: event = spaceDown
+            case .spaceUp: event = spaceUp
+            case .controlUp: event = ctrlUp
+            }
+            event.timestamp = DispatchTime.now().uptimeNanoseconds
+            self.post(event: event)
+        }
     }
 
     @discardableResult

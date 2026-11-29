@@ -38,7 +38,7 @@
 ## ✨ Features
 
 - **⌨️ Right Command 전환**: `hidutil` HID remap으로 Right Command를 F16으로 변환, modifier flag 오염 원천 차단
-- **🖥️ Native VDI Support**: VDI에서는 F16 릴레이로 한/영 전환을 전달하고, 로컬 Mac에서는 `Control+Space`를 합성
+- **🖥️ Native VDI Support**: VDI에서는 F16을 전달합니다. 로컬 Chrome·App Store의 ABC·두벌식 전환은 macOS의 Control+Space 단축키를 사용합니다. [로컬 설정](docs/SETUP_GUIDE.md#로컬-chrome과-app-store)
 - **🔌 Simultaneous Per-Device Profiles**: 내장·외장 키보드 프로필을 VID:PID별로 동시에 적용해 번갈아 입력해도 첫 키부터 정확
 - **🔄 컨텍스트 전환 시 키 복원 (v1.8.7)**: 프로필에서 재배치하는 키는 다른 컨텍스트의 `Ctrl → Ctrl` 목표도 적용해 이전 매핑이 남지 않도록 합니다. 양쪽 모두 그대로인 키와 `한/영 전환만` 프로필은 기존 매핑을 유지합니다. [이슈 #7](https://github.com/lee-minki/mac-windows-like-key/issues/7)
 - **🛡️ VDI Ghost Key Prevention**: F16 HID remap으로 modifier flag 오염 원천 차단 (Win+P, Alt+key 등 방지)
@@ -93,7 +93,7 @@ WINMACKEY_ALLOW_NONSTANDARD_INSTANCE=1 build/DerivedData/Build/Products/Debug/Wi
 ```
 
 - **"이전 입력 소스 선택"** 이 켜져 있어야 합니다
-- 단축키는 반드시 `Control + Space` 여야 합니다
+- TextEdit 등 시스템 단축키로 전환하는 앱에는 `Control + Space`를 지정합니다.
 
 ### 3. 엔진 활성화
 
@@ -132,7 +132,7 @@ WINMACKEY_ALLOW_NONSTANDARD_INSTANCE=1 build/DerivedData/Build/Products/Debug/Wi
 ## 💎 VDI 지원
 
 별도 가상 키보드 드라이버 없이 동작합니다. WinMac Key는 `hidutil`로 Right Command를 F16으로 HID 레벨 remap하여:
-- 로컬 macOS에서는 F16을 suppress하고 `Control+Space` 합성
+- 로컬 Mac에서는 F16을 가로채 앱에 맞는 방식으로 전환합니다. [Chrome·App Store의 적용 조건](docs/SETUP_GUIDE.md#로컬-chrome과-app-store)
 - Windows VDI 앱 포커스에서는 F16을 **패스스루** — Horizon이 Right Alt로 직접 변환
 
 을 상황에 맞게 처리합니다.

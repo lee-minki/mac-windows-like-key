@@ -33,7 +33,7 @@ WinMac Key는 VDI 앱이 켜져 있는지 자동으로 감지하여 가장 안�
 
 ### 1. Mac 로컬 설정
 
-- 로컬 macOS에서 Control+Space를 쓰려면
+- [로컬 Chrome·App Store의 ABC·두벌식 전환](SETUP_GUIDE.md#로컬-chrome과-app-store)과 TextEdit 등에서 Control+Space를 쓰려면
   `시스템 설정` > `키보드` > `키보드 단축키...` > `입력 소스`에서
   **이전 입력 소스 선택**이 `^ Space` (Control+Space)로 설정되어 있는지 확인합니다.
 - 원격 Mac / 화면 공유 세션은 아직 별도 검증 전이므로 로컬 macOS와 동일하게 동작한다고 가정하지 않습니다.

@@ -191,6 +191,25 @@ swiftc \
 
 build/tests/input_source_verification_smoke
 
+# Exercise Chrome and App Store source settling with a virtual clock and input sources.
+swiftc \
+  WinMacKey/Services/InputSourceManager.swift \
+  WinMacKey/Services/StateManager.swift \
+  tests/local_gui_switch_smoke.swift \
+  -o build/tests/local_gui_switch_smoke \
+  -framework Carbon -framework AppKit
+build/tests/local_gui_switch_smoke
+
+# Simulate the focused field and record outputs inside the smoke executable.
+swiftc -D WINMACKEY_LOCAL_GUI_REPLAY_TEST \
+  "${COMMON_SOURCES[@]}" \
+  WinMacKey/Services/InputSourceManager.swift \
+  WinMacKey/Services/StateManager.swift \
+  tests/local_gui_replay_smoke.swift \
+  -o build/tests/local_gui_replay_smoke \
+  "${COMMON_FRAMEWORKS[@]}"
+build/tests/local_gui_replay_smoke
+
 swiftc \
   WinMacKey/Services/UpdateInstaller.swift \
   tests/update_installer_smoke.swift \

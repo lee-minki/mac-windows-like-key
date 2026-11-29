@@ -258,6 +258,18 @@ class AppState: ObservableObject {
         stateManager.onSystemInputSourceChanged = { [weak self] in
             self?.keyInterceptor.completeInputSourceCommitWindow()
         }
+        keyInterceptor.onLocalSwitchBufferTimeout = { [weak self] in
+            self?.stateManager.cancelPendingInputSourceVerification()
+        }
+        stateManager.onLocalSwitchStarted = { [weak self] in
+            self?.keyInterceptor.bindLocalInputBuffer(to: NSWorkspace.shared.frontmostApplication) ?? false
+        }
+        stateManager.localSwitchFieldIsFocused = { [weak self] in
+            self?.keyInterceptor.localBufferIsStillFocused() == true
+        }
+        stateManager.onLocalSwitchUnconfirmed = { [weak self] in
+            self?.keyInterceptor.endUnconfirmedInputSourceCommitWindow()
+        }
         stateManager.onInputSourceToggleVerificationFailed = { [weak self] in
             self?.keyInterceptor.failInputSourceCommitWindow()
         }
@@ -278,12 +290,15 @@ class AppState: ObservableObject {
                         self?.keyInterceptor.beginTerminalInputSourceSettleWindow()
                     }
                 } else {
-                    // 로컬 Mac / Mac 원격 (Screen Sharing 등) / 그 외:
-                    // F16 suppress 후 로컬 macOS 에 Control+Space 합성 → 로컬 입력소스 토글.
-                    // Mac 원격의 경우 Screen Sharing 이 변환된 character 를 forward 하므로 충분.
-                    // (참고: isRemoteMacMode 는 진단·로깅용으로 유지되지만 동작 분기에는 미사용)
-                    self?.keyInterceptor.beginInputSourceCommitWindow()
-                    self?.stateManager.handleTrigger(isVdiMode: false)
+                    guard let self else { return }
+                    let app = self.isRemoteMacMode ? nil : NSWorkspace.shared.frontmostApplication
+                    let pid = app?.processIdentifier
+                    self.keyInterceptor.beginInputSourceCommitWindow()
+                    self.stateManager.handleTrigger(isVdiMode: false, localGUIBundleID: app?.bundleIdentifier,
+                        selectNotBefore: self.keyInterceptor.localSwitchNotBefore,
+                        isRequestFocused: {
+                            NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
+                        })
                 }
             }
         }
@@ -310,6 +325,7 @@ class AppState: ObservableObject {
             // A delayed retry belongs to the app that requested it, even when both
             // the old and new apps use the same local/terminal context category.
             self.stateManager.cancelPendingInputSourceVerification()
+            self.keyInterceptor.cancelLocalInputBufferIfAppChanged()
             self.keyInterceptor.cachedBundleId = bundleId.isEmpty ? nil : bundleId
 
             let wasVdi = self.isVdiMode

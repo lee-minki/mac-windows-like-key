@@ -17,7 +17,7 @@
              ├─ VDI(Horizon)   : F16 패스스루 → Horizon 이 Right Alt 변환
              ├─ Terminal       : 입력소스 직접 전환 (합성 우회)
              ├─ Mac 원격(VNC)  : 로컬 입력소스만 토글
-             └─ 로컬 Mac       : Control+Space 합성 + commit 윈도우
+             └─ 로컬 Mac       : Control+Space와 입력 보류
    프로필 결정: 디바이스 바인딩 > 앱 바인딩 > 기본    [P7]
    매핑 적용:   takeOwnership → applyMappings → release [HID lifecycle]
 ```
@@ -31,7 +31,7 @@
 | ID | 기대 동작 | 담당 | 진입 | 권한 | 엣지/위험 |
 |----|-----------|------|------|------|-----------|
 | **E1** | Right Cmd 를 HID 레벨에서 F16 으로 리맵 (modifier flag 오염 차단) | `HIDRemapper.applyMappings` | 엔진 ON | 없음(hidutil) | 외부 hidutil 도구(Karabiner)와 충돌; 강제종료 시 매핑 잔존 |
-| **E2** | 로컬 Mac: F16 suppress 후 Control+Space 합성 → 입력소스 토글 | `KeyInterceptor.handleTriggerKey` / `translateMapping` | F16 포착 | 손쉬운 사용 | "이전 입력 소스 선택" 단축키 미설정 시 무동작; 권한 stale |
+| **E2** | 로컬 Mac에서 F16을 가로채 Control+Space 전달. Chrome·App Store의 ABC·두벌식은 왼쪽 Control과 Space를 실제 단축키 순서로 전송 | `KeyInterceptor.handleTriggerKey` / `translateMapping` | F16 포착 | 손쉬운 사용 | "이전 입력 소스 선택" 단축키 미설정 시 무동작; 권한 stale |
 | **E3** | VDI(Horizon) 포커스: F16 을 suppress 안 하고 패스스루 | `KeyInterceptor.handleTriggerKey` (`isVdiAppFocused`) | F16 포착 | 손쉬운 사용 | Horizon 측 F16→Right Alt 매핑 필수(외부 설정) |
 | **E4** | 터미널(Ghostty·Codex 등) 포커스: 입력소스 직접 전환 후 첫 일반 문자를 짧게 보류·재생 | `KeyInterceptor` 터미널 분기 / `ContextManager` | 앱 전환 감지 | 손쉬운 사용 | Command/Control/Option 및 Return/Tab/Escape는 즉시 통과; 앱 화이트리스트 의존 |
 | **E5** | Mac→Mac 원격(Screen Sharing): 로컬 입력소스만 토글(원격에 문자 forward) | `KeyInterceptor` (`isRemoteMacAppFocused`) | 앱 전환 감지 | 손쉬운 사용 | Screen Sharing 외 VNC 미검증 |

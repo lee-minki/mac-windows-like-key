@@ -10,6 +10,9 @@ class StateManager: ObservableObject {
     let inputSourceManager: InputSourceManager
     var onSystemInputSourceChanged: (() -> Void)?
     var onInputSourceToggleVerificationFailed: (() -> Void)?
+    var onLocalSwitchStarted: (() -> Bool)?
+    var localSwitchFieldIsFocused: (() -> Bool)?
+    var onLocalSwitchUnconfirmed: (() -> Void)?
     
     /// 현재 입력 소스 표시 이름 (UI 바인딩용)
     @Published var currentSourceName: String = ""
@@ -22,6 +25,21 @@ class StateManager: ObservableObject {
     private let logger = Logger(subsystem: "com.winmackey.app", category: "StateManager")
     private var inputSourceObserver: NSObjectProtocol?
     private var inputSourcePollTask: Task<Void, Never>?
+    private struct LocalSwitch {
+        let target: String
+        let original: String
+        let startedAt: UInt64
+        let beginAt: UInt64
+        let isFocused: () -> Bool
+        let shortcut: LocalInputShortcut
+        var targetSince: UInt64?
+    }
+    private var localSwitch: LocalSwitch?
+    private let uptimeNanoseconds: () -> UInt64
+    // Chrome and App Store previously reattached their old IME within 7–33ms.
+    private static let settleNanos: UInt64 = 35_000_000
+    private static let localTimeoutNanos: UInt64 = 150_000_000
+    var hasPendingInputSourceVerification: Bool { inputSourcePollTask != nil }
     private var verificationGeneration: UInt64 = 0
     private let pollIterations: Int
     private let waitForNextPoll: @MainActor () async -> Void
@@ -39,6 +57,7 @@ class StateManager: ObservableObject {
         inputSourceManager: InputSourceManager = InputSourceManager(),
         observeSystemChanges: Bool = true,
         pollIterations: Int = StateManager.inputSourcePollIterations,
+        uptimeNanoseconds: @escaping () -> UInt64 = { DispatchTime.now().uptimeNanoseconds },
         waitForNextPoll: @escaping @MainActor () async -> Void = {
             try? await Task.sleep(nanoseconds: 2_000_000)
         }
@@ -46,6 +65,7 @@ class StateManager: ObservableObject {
         precondition(pollIterations > 0)
         self.inputSourceManager = inputSourceManager
         self.pollIterations = pollIterations
+        self.uptimeNanoseconds = uptimeNanoseconds
         self.waitForNextPoll = waitForNextPoll
         refreshCurrentSource()
         if observeSystemChanges {
@@ -60,6 +80,8 @@ class StateManager: ObservableObject {
         verificationGeneration &+= 1
         inputSourcePollTask?.cancel()
         inputSourcePollTask = nil
+        localSwitch?.shortcut.cancel()
+        localSwitch = nil
         commitWindowCompleted = true
     }
     
@@ -71,13 +93,14 @@ class StateManager: ObservableObject {
         refreshCurrentSource()
     }
     
-    /// - Mac 로컬 / 원격 Mac: Control+Space
+    /// - 로컬 Chrome·App Store의 ABC/두벌식: 왼쪽 Control+Space의 눌림·해제를 전달하고 목표 소스를 검증
+    /// - 그 외 GUI: Control+Space
     /// - Windows VDI: F16 릴레이 키
     /// 실제 상태 갱신은 macOS 입력소스 변경 알림에서 처리됩니다.
-    func handleTrigger(isVdiMode: Bool) {
+    func handleTrigger(isVdiMode: Bool, localGUIBundleID: String? = nil, selectNotBefore: UInt64 = 0,
+                       isRequestFocused: @escaping () -> Bool = { true }) {
         cancelPendingInputSourceVerification()
         let beforeName = inputSourceManager.currentSourceShortName()
-        let beforeIndex = inputSourceManager.currentSourceIndex()
 
         switchCount += 1
         commitWindowCompleted = false  // 새 토글 시작 시 리셋
@@ -85,11 +108,22 @@ class StateManager: ObservableObject {
         if isVdiMode {
             inputSourceManager.emitVDIRelayKey()
             logger.info("Toggle triggered: was \(beforeName), posted F16 relay for VDI")
-        } else {
-            inputSourceManager.toggleViaKeyboardShortcut()
-            startPollingForInputSourceChange(from: beforeIndex, generation: verificationGeneration)
-            logger.info("Toggle triggered: was \(beforeName), posted Control+Space (state update via notification)")
+            return
         }
+        if let app = localGUIBundleID, (app == "com.google.Chrome" || app == "com.apple.AppStore"),
+                  Set([inputSourceManager.source1ID, inputSourceManager.source2ID]) ==
+                    ["com.apple.keylayout.ABC", "com.apple.inputmethod.Korean.2SetKorean"] {
+            let source = inputSourceManager.currentSourceID()
+            if source == inputSourceManager.source1ID || source == inputSourceManager.source2ID {
+                let target = source == inputSourceManager.source1ID ? inputSourceManager.source2ID : inputSourceManager.source1ID
+                beginLocalSwitch(from: source, to: target, selectNotBefore: selectNotBefore, isFocused: isRequestFocused)
+                return
+            }
+        }
+        let beforeIndex = inputSourceManager.currentSourceIndex()
+        inputSourceManager.toggleViaKeyboardShortcut()
+        startPollingForInputSourceChange(from: beforeIndex, generation: verificationGeneration)
+        logger.info("Toggle triggered: was \(beforeName), posted Control+Space (state update via notification)")
     }
 
     @discardableResult
@@ -131,6 +165,10 @@ class StateManager: ObservableObject {
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self = self else { return }
+                if self.localSwitch != nil {
+                    self.updateLocalSwitch(generation: self.verificationGeneration)
+                    return
+                }
                 let shouldComplete = !self.commitWindowCompleted
                 self.cancelPendingInputSourceVerification()
                 self.refreshCurrentSource()
@@ -138,6 +176,101 @@ class StateManager: ObservableObject {
                     self.onSystemInputSourceChanged?()
                 }
             }
+        }
+    }
+
+    private func beginLocalSwitch(from source: String, to target: String, selectNotBefore: UInt64,
+                                  isFocused: @escaping () -> Bool) {
+        guard isFocused(), let shortcut = inputSourceManager.makeLocalInputShortcut() else {
+            finishLocalSwitch(confirmed: false)
+            return
+        }
+        let generation = verificationGeneration
+        let canBuffer = onLocalSwitchStarted?() ?? true
+        guard generation == verificationGeneration, isFocused() else { return }
+        guard canBuffer else {
+            // No focused AX element to safely own a long-held chord. Use the
+            // legacy single shortcut with its normal commit window.
+            commitWindowCompleted = false
+            inputSourceManager.toggleViaKeyboardShortcut()
+            logger.warning("No focused element for local switch; posted one standard shortcut")
+            return
+        }
+        let now = uptimeNanoseconds()
+        localSwitch = LocalSwitch(target: target, original: source, startedAt: now,
+                                  beginAt: min(selectNotBefore, now + 25_000_000),
+                                  isFocused: isFocused, shortcut: shortcut)
+        logger.info("Local GUI switch requested: from=\(source, privacy: .public) target=\(target, privacy: .public)")
+        updateLocalSwitch(generation: generation)
+        guard generation == verificationGeneration else { return }
+        inputSourcePollTask = Task { @MainActor [weak self] in
+            while let self, self.isCurrentVerification(generation) {
+                await self.waitForNextPoll()
+                self.updateLocalSwitch(generation: generation)
+            }
+        }
+    }
+
+    private func updateLocalSwitch(generation: UInt64) {
+        guard isCurrentVerification(generation), let request = localSwitch else { return }
+        guard request.isFocused() else {
+            cancelPendingInputSourceVerification()
+            return
+        }
+        let now = uptimeNanoseconds()
+        guard now - request.startedAt < Self.localTimeoutNanos else {
+            finishLocalSwitch(confirmed: false)
+            return
+        }
+        guard now >= request.beginAt else { return }
+        if !request.shortcut.hasSentSpace {
+            // A source selected from the menu during the lead-in must not be
+            // toggled away by our still-pending Space. Foreground PID alone
+            // also cannot detect focus moving to another field in the same app.
+            let pendingSource = inputSourceManager.currentSourceID()
+            if pendingSource == request.target {
+                request.shortcut.cancel()
+            } else if pendingSource != request.original ||
+                      (request.shortcut.willPressSpace(at: now) && localSwitchFieldIsFocused?() == false) {
+                finishLocalSwitch(confirmed: false)
+                return
+            }
+        }
+        request.shortcut.advance(at: uptimeNanoseconds())
+        guard isCurrentVerification(generation) else { return }
+        let observed = inputSourceManager.currentSourceID()
+        if observed != request.target {
+            localSwitch?.targetSince = nil
+            if !observed.isEmpty && observed != request.original {
+                finishLocalSwitch(confirmed: false)
+            }
+            return
+        }
+        guard let since = request.targetSince else {
+            localSwitch?.targetSince = now
+            return
+        }
+        guard request.shortcut.finished, now - since >= Self.settleNanos else { return }
+        refreshCurrentSource()
+        guard isCurrentVerification(generation) else { return }
+        guard inputSourceManager.currentSourceID() == request.target else {
+            localSwitch?.targetSince = nil
+            return
+        }
+        finishLocalSwitch(confirmed: true)
+    }
+
+    private func finishLocalSwitch(confirmed: Bool) {
+        cancelPendingInputSourceVerification() // release a partially posted chord
+        if confirmed {
+            logger.info("Local GUI switch confirmed after chord release and target settling")
+            onSystemInputSourceChanged?()
+        } else {
+            let generation = verificationGeneration
+            refreshCurrentSource()
+            guard generation == verificationGeneration else { return }
+            logger.warning("Local GUI switch ended without a stable target")
+            onLocalSwitchUnconfirmed?()
         }
     }
 

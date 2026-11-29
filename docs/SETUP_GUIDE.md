@@ -3,7 +3,7 @@
 ## 변경 요약
 
 한영전환 방식이 다음처럼 분리되었습니다.
-- 로컬 macOS: `Control+Space 시스템 단축키 주입`
+- 로컬 Chrome·App Store와 TextEdit 등 일반 앱은 `Control+Space`를 사용합니다.
 - Windows VDI: `F16 릴레이 키 주입`
 - Mac → Mac 원격 / 화면 공유: 별도 검증 전. 입력 전달 방식과 원격 Mac의 설치 필요 여부를 단정하지 않습니다.
 
@@ -50,12 +50,20 @@ v1.3.8 이후 빌드는 **Apple Developer ID 서명 + 공증(Notarization)** 을
 
 ## STEP 1: macOS 입력소스 전환 단축키 설정
 
-**이것이 가장 중요합니다. 이 설정이 없으면 한영전환이 동작하지 않습니다.**
+Chrome, App Store, TextEdit에서 시스템 단축키를 사용할 수 있도록 아래 항목을 설정하세요.
 
 WinMac Key는 Right Command를 누르면 현재 컨텍스트에 따라 다음 중 하나를 전송합니다.
-- 로컬 macOS: `Control+Space`
+- 로컬 일반 앱은 `Control+Space`를 사용합니다. Chrome·App Store의 ABC·두벌식 처리 조건은 아래에서 확인하세요.
 - Windows VDI: `F16`
 - 원격 Mac / 화면 공유: 별도 검증 전까지 로컬 macOS와 동일 동작을 보장하지 않습니다.
+
+### 로컬 Chrome과 App Store
+
+1.8.8부터 WinMac Key에 설정한 두 입력 소스가 **ABC와 한국어 두벌식**이고 현재 그중 하나를 사용 중이면 오른쪽 Command가 macOS에 왼쪽 Control과 Space의 누름과 뗌을 순서대로 전달합니다. 시스템 설정에서 ‘이전 입력 소스 선택’을 Control+Space로 켜 두세요. Chrome 주소창과 웹 입력칸, App Store 검색칸에 적용됩니다. 다른 입력 소스 조합에서도 기존 단축키를 사용할 수 있습니다.
+
+기기 간 비교는 내장 키보드, ABC·두벌식 두 소스, 실행 중인 WinMac Key 한 개를 기준으로 합니다. 창을 옮겨도 같은 언어를 유지하는 조건을 비교하려면 macOS 텍스트 입력 설정에서 ‘문서의 입력 소스로 자동으로 전환’을 끕니다. 기존 기기에서 이 기능을 사용한다면 켠 상태를 별도 조건으로 기록하세요.
+
+확인할 때는 한글을 조합하던 같은 입력칸에서 전환한 뒤 바로 한 글자를 더 입력하세요. 전환 직전 음절과 새 언어의 첫 글자가 모두 남는지 양방향으로 확인합니다. 메뉴 막대 표시만 바뀌거나 여러 번 눌러야 하면 앱과 발생 시각을 기록하세요. [이슈 #12](https://github.com/lee-minki/mac-windows-like-key/issues/12)
 
 ### 설정 방법
 
@@ -188,7 +196,7 @@ WINMACKEY_ALLOW_NONSTANDARD_INSTANCE=1 build/DerivedData/Build/Products/Debug/Wi
 
 ```
 [Mac 로컬 포커스]
-  Right Cmd → hidutil HID remap → F16 → suppress → Control+Space 합성 → macOS 입력소스 전환
+  Right Cmd → hidutil HID remap → F16 → suppress → Control+Space → macOS 입력소스 전환
   Caps Lock → 시스템 기본 동작 유지
   내장 키보드: Cmd · Fn · Opt · Ctrl (내장 장치 프로필)
   Keys-To-Go 2: Cmd · Fn · Opt · Ctrl (046D:B38C 장치 프로필)
@@ -329,7 +337,7 @@ v1.8.5와 v1.8.6에서는 macOS가 앱 번들에서 분리된 설치 도우미�
 5. **HID 매핑 검증**: 마지막 적용·복원에서 읽어 확인한 결과입니다. 나중에 다른 도구가 변경했는지 계속 감시한다는 뜻은 아닙니다.
 6. **현재 Mac 입력 소스 / 조합 확인 범위**(1.8.6): 진단 시 선택된 입력 소스 이름·ID입니다. ‘한’ 또는 두벌식으로 표시되어도 현재 입력창이 한글을 정상 조합했다는 뜻은 아닙니다. 실제 출력과 VDI 내부 입력 언어는 별도로 확인해야 합니다.
 
-로컬 Mac에서는 **입력소스 전환 단축키가 Control+Space인지** 확인하세요(STEP 1). VDI는 아래의 Horizon 설정을 확인합니다. F16이 관측되었다고 원격 Windows 전환까지 성공한 것은 아닙니다.
+로컬 Chrome·App Store는 [입력 소스 쌍](#로컬-chrome과-app-store)을 확인하고, 시스템 단축키를 사용하는 앱은 STEP 1에서 Control+Space 설정을 확인하세요. VDI는 아래의 Horizon 설정을 확인합니다. F16이 관측되었다고 원격 Windows 전환까지 성공한 것은 아닙니다.
 
 ### "한글이 조합 중 사라지거나, ‘한’인데 영문이 입력돼요"
 

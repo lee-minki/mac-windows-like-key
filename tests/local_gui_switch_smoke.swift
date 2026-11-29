@@ -1,0 +1,296 @@
+// Compile this executable with the production input services. Its notification
+// center, clock, input source reads and shortcut event sink are process-local.
+import Foundation
+
+enum DistributedNotificationCenter {
+    private static let center = NotificationCenter()
+    static func `default`() -> NotificationCenter { center }
+}
+
+private let abc = "com.apple.keylayout.ABC"
+private let korean = "com.apple.inputmethod.Korean.2SetKorean"
+private let chrome = "com.google.Chrome"
+private let store = "com.apple.AppStore"
+private let french = "com.apple.keylayout.French"
+
+private func phaseName(_ phase: LocalInputShortcut.Edge) -> String {
+    switch phase {
+    case .controlDown: "Control↓"
+    case .spaceDown: "Space↓"
+    case .spaceUp: "Space↑"
+    case .controlUp: "Control↑"
+    }
+}
+private let completeChord = ["Control↓", "Space↓", "Space↑", "Control↑"]
+private func ns(_ ms: Int) -> UInt64 { UInt64(ms) * 1_000_000 }
+
+private final class Inputs: InputSourceManager {
+    var selected: String
+    var canCreateShortcut = true
+    var issued: ((String) -> Void)?
+    private(set) var localRequests = 0
+    private(set) var legacyShortcuts = 0
+    private(set) var relays = 0
+
+    init(start: String, pair: [String]) {
+        selected = start
+        super.init()
+        source1ID = pair[0]
+        source2ID = pair[1]
+    }
+
+    override func currentSourceID() -> String { selected }
+    override func currentSourceName() -> String { selected }
+    override func currentSourceShortName() -> String { selected }
+    override func makeLocalInputShortcut() -> LocalInputShortcut? {
+        localRequests += 1
+        guard canCreateShortcut else { return nil }
+        return LocalInputShortcut { [weak self] edge in self?.issued?(phaseName(edge)) }
+    }
+    override func toggleViaKeyboardShortcut() { legacyShortcuts += 1 }
+    override func toggleDirectly() -> Bool { fatalError("Unexpected TIS write") }
+    override func emitVDIRelayKey() { relays += 1 }
+}
+
+@MainActor
+private final class Clock {
+    var elapsedMs = 0
+    var onTick: ((Int) -> Void)?
+
+    func wait() async {
+        elapsedMs += 1
+        precondition(elapsedMs < 600, "bounded verification timed out")
+        onTick?(elapsedMs)
+        await Task.yield()
+    }
+}
+
+@MainActor
+private final class Trial {
+    let clock = Clock()
+    let inputs: Inputs
+    let state: StateManager
+    var focused = true
+    var onPhase: ((String) -> Void)?
+    private(set) var phases: [String] = []
+    private(set) var phaseTimes: [Int] = []
+    private(set) var completedAt: [Int] = []
+    private(set) var unconfirmed = 0
+
+    init(_ start: String, pair: [String] = [abc, korean]) {
+        inputs = Inputs(start: start, pair: pair)
+        state = StateManager(inputSourceManager: inputs, uptimeNanoseconds: { [clock] in ns(clock.elapsedMs) },
+                             waitForNextPoll: { [clock] in await clock.wait() })
+        inputs.issued = { [weak self] phase in
+            guard let self else { return }
+            phases.append(phase)
+            phaseTimes.append(clock.elapsedMs)
+            onPhase?(phase)
+        }
+        state.onSystemInputSourceChanged = { [weak self] in
+            guard let self else { return }
+            completedAt.append(clock.elapsedMs)
+        }
+        state.onLocalSwitchUnconfirmed = { [weak self] in self?.unconfirmed += 1 }
+        state.onInputSourceToggleVerificationFailed = { fatalError("unexpected legacy grace period") }
+    }
+
+    func press(_ bundle: String?, vdi: Bool = false, notBeforeMs: Int = 0) {
+        state.handleTrigger(isVdiMode: vdi, localGUIBundleID: bundle, selectNotBefore: ns(notBeforeMs),
+                            isRequestFocused: { [weak self] in self?.focused == true })
+    }
+
+    func notify() {
+        DistributedNotificationCenter.default().post(
+            name: .init("com.apple.Carbon.TISNotifySelectedKeyboardInputSourceChanged"), object: nil)
+    }
+
+    func finish() async {
+        for _ in 0..<10_000 {
+            if !state.hasPendingInputSourceVerification { return }
+            await Task.yield()
+        }
+        fatalError("verification did not finish")
+    }
+}
+
+@main
+@MainActor
+private enum LocalGUISwitchSmoke {
+    static func main() async {
+        chordSpacingAndCleanup()
+        await bothDirections()
+        await staleSourceAndRollback()
+        await interruption()
+        otherRoutes()
+        print("local_gui_switch_smoke: PASS (native chord timing, modifier cleanup, target verification, scope)")
+    }
+
+    private static func chordSpacingAndCleanup() {
+        // A long main-thread stall must not collapse the remaining phases into one tick.
+        var emitted: [String] = []
+        let late = LocalInputShortcut { emitted.append(phaseName($0)) }
+        for (ms, expectedCount) in [(0, 1), (23, 1), (100, 2), (100, 2),
+                                  (122, 2), (123, 3), (138, 3), (139, 4), (160, 4)] {
+            late.advance(at: ns(ms))
+            precondition(emitted.count == expectedCount, "unexpected edge at \(ms)ms: \(emitted)")
+        }
+        late.cancel()
+        precondition(emitted == completeChord)
+
+        // Cancel before emission, at each held-key combination, and after completion.
+        let steps = [0, 24, 47, 63]
+        let expected = [[], ["Control↓", "Control↑"], completeChord, completeChord, completeChord]
+        for count in 0...steps.count {
+            var actual: [String] = []
+            let shortcut = LocalInputShortcut { actual.append(phaseName($0)) }
+            for time in steps.prefix(count) { shortcut.advance(at: ns(time)) }
+            shortcut.cancel()
+            shortcut.cancel()
+            shortcut.advance(at: ns(200))
+            precondition(actual == expected[count], "unbalanced shortcut cancelled after \(count) edges: \(actual)")
+        }
+    }
+
+    private static func bothDirections() async {
+        for app in [chrome, store] {
+            for (start, target) in [(abc, korean), (korean, abc)] {
+                for pair in [[abc, korean], [korean, abc]] {
+                    let test = Trial(start, pair: pair)
+                    test.onPhase = { [unowned test] phase in
+                        if phase == "Space↓" { test.inputs.selected = target; test.notify() }
+                    }
+                    test.press(app)
+                    test.notify()
+                    await test.finish()
+                    precondition(test.phases == completeChord && test.inputs.localRequests == 1 &&
+                                 test.inputs.legacyShortcuts == 0 && test.inputs.relays == 0)
+                    let ts = test.phaseTimes
+                    precondition(ts[1] - ts[0] >= 24 && ts[2] - ts[1] >= 23 && ts[3] - ts[2] >= 16)
+                    precondition(test.completedAt.count == 1 && test.completedAt[0] >= max(ts[3], ts[1] + 35) &&
+                                 test.unconfirmed == 0 && test.inputs.selected == target)
+                }
+            }
+        }
+    }
+
+    private static func staleSourceAndRollback() async {
+        for final in [korean, french, ""] {
+            let test = Trial(korean)
+            test.onPhase = { [unowned test] phase in
+                if phase == "Space↓" { test.inputs.selected = abc; test.notify() }
+                if phase == "Space↑" { test.inputs.selected = final; test.notify() }
+            }
+            test.press(chrome)
+            await test.finish()
+            precondition(test.phases == completeChord && test.inputs.localRequests == 1 &&
+                         test.inputs.legacyShortcuts == 0 && test.completedAt.isEmpty &&
+                         test.unconfirmed == 1 && test.inputs.selected == final)
+        }
+        let lateTarget = Trial(abc)
+        lateTarget.clock.onTick = { [unowned lateTarget] time in
+            if time == 85 { lateTarget.inputs.selected = korean; lateTarget.notify() }
+        }
+        lateTarget.press(store)
+        await lateTarget.finish()
+        precondition(lateTarget.completedAt.count == 1 && lateTarget.completedAt[0] >= 120 &&
+                     lateTarget.phases == completeChord && lateTarget.inputs.legacyShortcuts == 0)
+
+        let stalled = Trial(korean)
+        stalled.clock.onTick = { [unowned stalled] _ in stalled.clock.elapsedMs = 200 }
+        stalled.press(chrome)
+        await stalled.finish()
+        precondition(stalled.phases == ["Control↓", "Control↑"] && stalled.inputs.legacyShortcuts == 0 &&
+                     stalled.completedAt.isEmpty && stalled.unconfirmed == 1)
+
+        let noField = Trial(korean)
+        noField.state.onLocalSwitchStarted = { false }
+        noField.press(chrome)
+        await noField.finish()
+        precondition(noField.phases.isEmpty && noField.inputs.legacyShortcuts == 1 &&
+                     noField.completedAt.isEmpty, "focused field unavailable")
+
+        let rejected = Trial(abc)
+        rejected.inputs.canCreateShortcut = false
+        rejected.press(store)
+        await rejected.finish()
+        precondition(rejected.phases.isEmpty && rejected.inputs.legacyShortcuts == 0 &&
+                     rejected.completedAt.isEmpty && rejected.unconfirmed == 1)
+    }
+
+    private static func interruption() async {
+        let delayed = Trial(abc)
+        delayed.onPhase = { [unowned delayed] phase in
+            if phase == "Space↑" { delayed.inputs.selected = korean }
+        }
+        delayed.press(chrome, notBeforeMs: 20)
+        precondition(delayed.phases.isEmpty)
+        await delayed.finish()
+        precondition(delayed.phaseTimes.first == 20 && delayed.phases == completeChord &&
+                     delayed.completedAt.count == 1)
+
+        let field = Trial(abc)
+        field.state.localSwitchFieldIsFocused = { false }
+        field.press(store)
+        await field.finish()
+        precondition(field.phases == ["Control↓", "Control↑"] && field.completedAt.isEmpty &&
+                     field.unconfirmed == 1)
+
+        for menuSource in [korean, french] {
+            let menu = Trial(abc)
+            menu.clock.onTick = { [unowned menu] time in
+                if time == 8 { menu.inputs.selected = menuSource; menu.notify() }
+            }
+            menu.press(chrome)
+            await menu.finish()
+            precondition(menu.phases == ["Control↓", "Control↑"] && menu.inputs.selected == menuSource &&
+                         menu.inputs.legacyShortcuts == 0 && menu.completedAt.count == (menuSource == korean ? 1 : 0))
+        }
+
+        let changeBeforeStart = Trial(korean)
+        changeBeforeStart.clock.onTick = { [unowned changeBeforeStart] time in
+            if time == 5 { changeBeforeStart.focused = false }
+        }
+        changeBeforeStart.press(store, notBeforeMs: 20)
+        await changeBeforeStart.finish()
+        precondition(changeBeforeStart.phases.isEmpty && changeBeforeStart.inputs.legacyShortcuts == 0)
+
+        for (ms, expected) in [(5, ["Control↓", "Control↑"]), (30, completeChord), (52, completeChord)] {
+            let leave = Trial(korean)
+            leave.clock.onTick = { [unowned leave] time in
+                if time == ms { leave.focused = false }
+            }
+            leave.press(store)
+            await leave.finish()
+            precondition(leave.phases == expected && leave.phaseTimes.last == ms && leave.completedAt.isEmpty &&
+                         leave.inputs.localRequests == 1 && leave.inputs.legacyShortcuts == 0)
+        }
+
+        let replacement = Trial(korean)
+        replacement.clock.onTick = { [unowned replacement] time in
+            if time == 30 { replacement.press(chrome, vdi: true) }
+        }
+        replacement.press(chrome)
+        await replacement.finish()
+        precondition(replacement.phases == completeChord && replacement.phaseTimes.last == 30 &&
+                     replacement.inputs.relays == 1 && replacement.completedAt.isEmpty)
+    }
+
+    private static func otherRoutes() {
+        for app in [nil, "com.apple.TextEdit", "com.apple.ScreenSharing"] as [String?] {
+            let test = Trial(abc)
+            test.press(app)
+            precondition(test.phases.isEmpty && test.inputs.legacyShortcuts == 1)
+            test.state.cancelPendingInputSourceVerification()
+        }
+        for (start, pair) in [(french, [abc, korean]), ("", [abc, korean]), (abc, [abc, french])] {
+            let test = Trial(start, pair: pair)
+            test.press(chrome)
+            precondition(test.inputs.localRequests == 0 && test.inputs.legacyShortcuts == 1)
+            test.state.cancelPendingInputSourceVerification()
+        }
+        let vdi = Trial(abc)
+        vdi.press(chrome, vdi: true)
+        precondition(vdi.inputs.relays == 1 && vdi.inputs.localRequests == 0 && vdi.inputs.legacyShortcuts == 0)
+    }
+}
