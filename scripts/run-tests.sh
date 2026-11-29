@@ -218,6 +218,7 @@ swiftc \
 build/tests/update_installer_smoke
 
 # ── Script-level guardrails ───────────────────────────────────────────────────
+bash tests/update_zip_smoke.sh
 bash scripts/check-version-consistency.sh
 bash scripts/check-release-workflow.sh
 bash scripts/check-reset-keys.sh

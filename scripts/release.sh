@@ -229,7 +229,8 @@ fi
 ZIP_NAME="${PRODUCT_NAME}-v${VERSION}.zip"
 ZIP_PATH="${BUILD_DIR}/${ZIP_NAME}"
 echo "🗜️  ZIP 생성 중..."
-ditto -c -k --keepParent "$APP_PATH" "$ZIP_PATH"
+VERIFY_DIR="$(mktemp -d "$BUILD_DIR/verify.XXXXXX")"
+bash "$PROJECT_DIR/scripts/package-update-zip.sh" "$APP_PATH" "$ZIP_PATH" "$VERIFY_DIR/zip"
 echo "   ✅ ${ZIP_NAME} ($(du -h "${ZIP_PATH}" | cut -f1))"
 cd "$PROJECT_DIR"
 echo ""
@@ -325,8 +326,6 @@ verify_packaged_app() {
     cmp "$APP_PATH/Contents/Info.plist" "$app/Contents/Info.plist"
     cmp "$APP_PATH/Contents/MacOS/$PRODUCT_NAME" "$app/Contents/MacOS/$PRODUCT_NAME"
 }
-VERIFY_DIR="$(mktemp -d "$BUILD_DIR/verify.XXXXXX")"
-ditto -x -k "$ZIP_PATH" "$VERIFY_DIR/zip"
 verify_packaged_app "$VERIFY_DIR/zip/$PRODUCT_NAME.app"
 xcrun stapler validate "$DMG_PATH"
 mkdir "$VERIFY_DIR/dmg"
