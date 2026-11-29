@@ -401,12 +401,21 @@ enum Probe {
                 if !reserveWindow { unavailableIdentifiedReads = unavailable }
             }
             f.inputs.ignoreChord = true
+            let recovers = unavailable < 1_000
+            if !recovers { press(f.app, kVK_ANSI_J, down: true) }
             tap(f.app, kVK_F16)
             tap(f.app, kVK_ANSI_R)
+            if !recovers { press(f.app, kVK_ANSI_J, down: false) }
             waitUntil { out.count == 2 && !f.state.hasPendingInputSourceVerification }
-            let recovered = unavailable < 1_000
-            precondition(out.allSatisfy { $0.language == (recovered ? "K" : "A") } &&
-                         f.completed == (recovered ? 1 : 0) && f.inputs.requests == 1)
+            if recovers {
+                precondition(out.allSatisfy { $0.code == kVK_ANSI_R && $0.language == "K" })
+            } else {
+                // The field stayed inaccessible during both source recovery and
+                // replay. Only balance the physical down already delivered.
+                precondition(out.allSatisfy { $0.code == kVK_ANSI_J } &&
+                             out.map(\.via) == ["pass", "origin"] && out.map(\.down) == [true, false])
+            }
+            precondition(f.completed == (recovers ? 1 : 0) && f.inputs.requests == 1)
         }
         let redirected = Fixture("K", "com.apple.AppStore")
         field = "search"
