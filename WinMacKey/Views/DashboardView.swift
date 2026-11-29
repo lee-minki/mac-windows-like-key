@@ -5,6 +5,8 @@ import SwiftUI
 struct DashboardView: View {
     @EnvironmentObject var appState: AppState
     @Environment(\.openWindow) var openWindow
+    @AppStorage(ScrollDirection.mouseKey) private var reverseMouse = true
+    @AppStorage(ScrollDirection.trackpadKey) private var reverseTrackpad = false
     @State private var selectedTab = 0
     @AppStorage("eventViewerAlwaysOnTop") private var eventViewerAlwaysOnTop: Bool = false
 
@@ -150,6 +152,12 @@ struct DashboardView: View {
                     VStack(alignment: .leading, spacing: 12) {
                         // 시각적 키보드 레이아웃 설정
                         ModifierLayoutView()
+                        Divider()
+                        Toggle("마우스 휠 방향 반전", isOn: $reverseMouse)
+                        Toggle("트랙패드 스크롤 방향 반전", isOn: $reverseTrackpad)
+                        Text("엔진이 켜져 있을 때 선택한 입력의 스크롤 방향을 macOS 설정과 반대로 바꿉니다.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                     }
                 }
 

@@ -44,7 +44,7 @@ open build/DerivedData/Build/Products/Debug/WinMacKey.app
 - Preserve the Developer ID of the installed app during upgrades. Run Debug/ad-hoc builds from build output. Never replace the official Applications copy with a development build as part of release or testing.
 - Track every WinMacKey issue in this repository's GitHub Issues. Search open and closed issues first. Update the existing issue for a recurrence, or open one for a new problem. Record reproduction steps, fixes, verification results, and remaining work there.
 - Any user-visible behavior, setup change, permission change, or workflow change must update docs in the same change.
-- Never auto-commit, auto-push, change git config, or force git operations.
+- Agents may commit and push changes within the user’s requested scope, including release branches and tags. Preserve unrelated work. Never change git config or force git operations.
 - Never automate macOS privacy/security setting changes without user approval.
 - Before touching remap logic, understand whether the change affects local macOS, VDI, or both.
 - Prefer minimal fixes; this repo is sensitive to regression in live keyboard handling.

@@ -65,6 +65,8 @@ class ResetService {
 /// 한쪽 목록만 갱신되어 초기화가 불완전해지는 drift 를 구조적으로 차단한다.
 enum AppManagedDefaultsKeys {
     static let all: [String] = [
+        ScrollDirection.mouseKey,
+        ScrollDirection.trackpadKey,
         "WinMacKey.Profiles",
         "LastUpdateCheck",
         "AutoCheckUpdates",

@@ -28,6 +28,10 @@ COMMON_SOURCES=(
 )
 COMMON_FRAMEWORKS=(-framework AppKit -framework Carbon -framework IOKit)
 
+swiftc "${COMMON_SOURCES[@]}" tests/scroll_direction_smoke.swift \
+  -o build/tests/scroll_direction_smoke "${COMMON_FRAMEWORKS[@]}"
+build/tests/scroll_direction_smoke
+
 # ── HID lifecycle invariant smoke ─────────────────────────────────────────────
 # KeyInterceptor.init() 이 HID 시스템 상태를 건드리지 않는지 검증
 swiftc \

@@ -172,11 +172,9 @@ macOS는 modifier를 표준 키코드로 정규화하지만 물리적 좌우 순
 |---|---|
 | **목적** | **트랙패드 = macOS 자연 스크롤 유지(콘텐츠가 손가락 따라옴), 외장 마우스 휠 = Windows 방식(휠 위 = 콘텐츠 위)** 로 **분리.** macOS는 단일 글로벌 "자연스러운 스크롤" 토글이라 둘이 묶여 Windows 출신 사용자가 가장 자주 짜증내는 지점. WinMacKey 가 *"Windows 사용성을 Mac에서"* 라는 정체성에 부합. |
 | **동기 / 경쟁 대안** | 현재 사용자는 **Logitech Options (LogiOptions+ / LogiTune)** 를 깔아서 이 분리를 구현 중. 문제점: ① **로지텍 마우스 전용** (Logitech HID 만 인식, 타사 마우스 X) ② Logi 데몬 백그라운드 상주 + 자동 업데이트 + 텔레메트리 ③ macOS 메이저 업그레이드마다 호환성 끊김 이력. **WinMacKey 가 통합하면 — ① 브랜드 무관(모든 USB/BT 마우스) ② 데몬 1개(WinMacKey) ③ 단일 설치/공증.** OSS 대안 `Mos` / `LinearMouse` / `Scroll Reverser` 도 별도 설치 필요. |
-| **동작** | 스크롤 이벤트가 발생하면 **입력 장치(트랙패드 vs 마우스)를 판별** → 마우스 휠이면 deltaY/deltaX 부호 반전, 트랙패드면 그대로 통과. macOS 자연스크롤 글로벌 설정은 그대로 두고(트랙패드 기준), 마우스만 앱이 반전. |
-| **켜기/끄기** | 메뉴바 / 설정 토글. (선택) 장치별 화이트리스트 — "이 마우스만 반전". 기본 = ON (Windows 출신 사용자 정체성). |
-| **구현 메모(예정)** | `CGEventTap` 으로 `kCGScrollWheel` 이벤트 구독 → `CGEventSource` / `IOHIDDevice` 정보로 source 가 mouse 인지 trackpad 인지 판별 (트랙패드는 `kCGScrollWheelEventIsContinuous=1` + momentum 등) → mouse 인 경우 새 이벤트로 deltaY/X 반전 후 재발행. OSS 참고: Scroll Reverser / Mos / LinearMouse. 손쉬운 사용 권한(이미 보유). |
-| **안전장치** | ① 토글 OFF 시 즉시 원상복구(이벤트 통과만). ② momentum/관성 스크롤은 트랙패드만, 마우스는 step 단위 그대로. ③ 줌(⌘+휠) 같은 modifier 조합은 부호 반전 영향 검토 — 필요 시 제외. ④ 게임 등 raw input 받는 앱은 화이트리스트로 제외. |
-| **상태** | 🟡 **사용자 commit (2026-05-31), 구현 대기 — Logi Options 대체 가치 명확** |
+| **동작** | 엔진의 CGEventTap에서 일반 휠과 제스처·관성 이벤트를 구분하고 선택한 종류의 가로·세로 델타를 반전합니다. 출처가 불명확한 연속 입력은 통과시킵니다. |
+| **설정** | 대시보드 General Settings에서 마우스 휠(기본 켬)과 트랙패드(기본 끔)의 방향 반전을 독립 설정합니다. 두 옵션을 끄거나 엔진을 정지하면 시스템 방향으로 복귀합니다. |
+| **상태** | 로컬 Mac에서 사용자가 기본 조합의 마우스 휠과 트랙패드 동작을 확인했습니다. 다른 설정 조합은 합성 이벤트로 검증했습니다. 검증 기록은 [이슈 #10](https://github.com/lee-minki/mac-windows-like-key/issues/10)에서 추적합니다. |
 
 ### 통합 시점 합의 사항
 - **선행 조건**: P9/P10 핫픽스 (사용자 보고 한영 간헐 / Ghostty ESC) 진단·해결, [[14-WinMacKey-v1.6.0-Release]] 의 감사 Top 5 처리.

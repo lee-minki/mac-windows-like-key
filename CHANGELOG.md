@@ -8,6 +8,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased] — v1.8.7
 
+### Added
+- 대시보드에서 일반 마우스 휠과 트랙패드의 스크롤 방향을 각각 반전할 수 있습니다. 기본값은 마우스만 반전입니다.
+
 ### Fixed
 - 권한 요청 버튼은 현재 macOS 승인 상태를 다시 확인합니다. 공식 배포 시 기존 Developer ID 서명 요건을 검사해 다른 서명의 앱으로 교체되는 일을 방지합니다. [#11](https://github.com/lee-minki/mac-windows-like-key/issues/11)
 - 자동 업데이트 도우미를 서명된 앱 번들째로 실행합니다. 설치 후보 경로 끝에 `/`가 붙어도 같은 폴더를 인식합니다. v1.8.5 또는 v1.8.6에서 설치 요청 검증에 실패하면 앱을 종료하고 공식 배포본으로 수동 교체하세요. [#8](https://github.com/lee-minki/mac-windows-like-key/issues/8)

@@ -21,7 +21,7 @@
 | **P9** 한영 간헐 실패 (특정 앱, 재시작 fix) | **원인 확정·패치 대기 (2026-07-06)** — 메모 단독 airtight 재현(14토글 중 timeout ~12). app-specific 반증. **원인=폴링 창(40–80ms) 미스 + 재시도가 Control+Space 토글을 되돌림(oscillation)** | 재시도 idempotent화(되돌림 금지) 또는 `toggleDirectly` 대체 + 폴링 창 확대. 트리거 코어·usleep 무변경, 하네스 게이트 | 독립, `IME_TOGGLE_ARCHITECTURE.md §5` |
 | **P10** Ghostty/SSH 에서 ESC \u2192 이상 문자 | **DONE (v1.6.1, commit f7c7f6b, 2026-05-31)** — `KeyInterceptor.isTerminalAppFocused` 신설 + 가드 2곳 + `WinMacKeyApp` 동기화 | — | — |
 | **P11** 키보드 클리닝 모드 (CLEAN-1) | **사용자 commit (2026-05-31), 구현 대기** — 키보드 닦는 동안 전체 키 입력 차단, 마우스로만 토글. `KeyboardCleanTool` ($9.99) 대체. | P9/P10 핫픽스 + 디자인 표준화 이후 합의 | 독립, `FEATURE_SPEC §10 CLEAN-1` |
-| **P12** 입력 장치별 스크롤 방향 분리 (SCROLL-1) | **사용자 commit (2026-05-31), 구현 대기** — 트랙패드 자연 / 마우스 휠 반전. **현재 사용자 Logi Options 워크어라운드 대체** (브랜드 무관, 데몬 1개). | P9 진단 + 디자인 표준화 이후 합의 | 독립, Pro 게이팅 후보, `FEATURE_SPEC §10 SCROLL-1` |
+| **P12** 입력 장치별 스크롤 방향 분리 (SCROLL-1) | 일반 휠·트랙패드 제스처별 반전 설정 구현. 기본은 마우스만 반전. | 기본 조합 로컬 실기 확인 (2026-11-29) | [설정 가이드](../SETUP_GUIDE.md#마우스와-트랙패드의-스크롤-방향) |
 | **P13** Word for Mac 한/영 후 토글 지연 + 글자 드롭 | **DONE (v1.6.2, commit `d7c1055`, 2026-05-31)** — `inputSourceCommitTimeout` 0.220→0.150 + `flushBufferedKeyEvents` intra-replay `usleep(500)`→`usleep(5_000)`. v1.3.x 부터 사전 기존 IME 호환성 버그. v1.7.0 에서 adaptive 로 강화. | — | — |
 | **P14** `bufferedReplayWindow` 메커니즘 전수 리뷰 + 안정화 | **DONE (v1.7.0, commit `8e5a3e1`, Latest Published 2026-05-31)** — Tier 1 main-thread contract 명문화 (assert) + Tier 2 adaptive timeout (일반 0.100/IME-sensitive 0.180) + 회귀 가드 스모크 2개 신규 (commit_window + buffered_replay, 13/13 PASS). | — | — |
 

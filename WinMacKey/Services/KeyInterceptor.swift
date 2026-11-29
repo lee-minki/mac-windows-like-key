@@ -3,6 +3,37 @@ import AppKit
 import Carbon.HIToolbox
 import os.log
 
+enum ScrollDirection {
+    static let mouseKey = "reverseMouseWheel"
+    static let trackpadKey = "reverseTrackpadScroll"
+
+    static func apply(to event: CGEvent, defaults: UserDefaults = .standard) {
+        let gesture = event.getIntegerValueField(.scrollWheelEventScrollPhase) != 0 ||
+            event.getIntegerValueField(.scrollWheelEventMomentumPhase) != 0
+        if gesture {
+            guard defaults.bool(forKey: trackpadKey) else { return }
+        } else {
+            // A continuous event without gesture metadata can come from a mouse driver.
+            guard event.getIntegerValueField(.scrollWheelEventIsContinuous) == 0,
+                  defaults.object(forKey: mouseKey) as? Bool ?? true else { return }
+        }
+
+        reverseAxis(of: event, line: .scrollWheelEventDeltaAxis1,
+                    point: .scrollWheelEventPointDeltaAxis1, fixed: .scrollWheelEventFixedPtDeltaAxis1)
+        reverseAxis(of: event, line: .scrollWheelEventDeltaAxis2,
+                    point: .scrollWheelEventPointDeltaAxis2, fixed: .scrollWheelEventFixedPtDeltaAxis2)
+    }
+
+    private static func reverseAxis(of event: CGEvent, line: CGEventField, point: CGEventField, fixed: CGEventField) {
+        // Setting the line delta may overwrite the other representations on the same axis.
+        let pointDelta = event.getIntegerValueField(point)
+        let fixedDelta = event.getIntegerValueField(fixed)
+        event.setIntegerValueField(line, value: 0 &- event.getIntegerValueField(line))
+        event.setIntegerValueField(point, value: 0 &- pointDelta)
+        event.setIntegerValueField(fixed, value: 0 &- fixedDelta)
+    }
+}
+
 /// CGEventTap 기반 키보드 이벤트 인터셉터
 /// Right Cmd tap-only 감지 + 기존 키 리매핑 + EventTap 자동 재활성화
 class KeyInterceptor: ObservableObject {
@@ -304,7 +335,7 @@ class KeyInterceptor: ObservableObject {
         
         let eventMask: CGEventMask = {
             var mask: CGEventMask = (1 << CGEventType.keyDown.rawValue) |
-                (1 << CGEventType.keyUp.rawValue)
+                (1 << CGEventType.keyUp.rawValue) | (1 << CGEventType.scrollWheel.rawValue)
             if needsFlagsChangedProcessing {
                 mask |= (1 << CGEventType.flagsChanged.rawValue)
             }
@@ -485,6 +516,11 @@ class KeyInterceptor: ObservableObject {
         }
 
         guard let interceptor = shared else {
+            return Unmanaged.passUnretained(event)
+        }
+
+        if type == .scrollWheel {
+            ScrollDirection.apply(to: event)
             return Unmanaged.passUnretained(event)
         }
 

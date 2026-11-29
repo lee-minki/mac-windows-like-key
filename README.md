@@ -43,6 +43,7 @@
 - **🔄 컨텍스트 전환 시 키 복원 (v1.8.7)**: 프로필에서 재배치하는 키는 다른 컨텍스트의 `Ctrl → Ctrl` 목표도 적용해 이전 매핑이 남지 않도록 합니다. 양쪽 모두 그대로인 키와 `한/영 전환만` 프로필은 기존 매핑을 유지합니다. [이슈 #7](https://github.com/lee-minki/mac-windows-like-key/issues/7)
 - **🛡️ VDI Ghost Key Prevention**: F16 HID remap으로 modifier flag 오염 원천 차단 (Win+P, Alt+key 등 방지)
 - **📝 IME Commit Guard**: 입력소스 변경 확인 + 최소 홀드로 첫 글자 영어 입력과 전환 누락 완화
+- **마우스 휠·트랙패드 스크롤 방향**: 대시보드에서 각각 반전할 수 있습니다. 기본값은 일반 휠만 반전합니다. [스크롤 설정](docs/SETUP_GUIDE.md#마우스와-트랙패드의-스크롤-방향)
 - **📊 Event Viewer**: 실시간 키 입력 모니터링과 지연 시간 확인
 - **🧩 Keyboard Profiles**: 현재 입력을 실키로 감지하고 `Mac 로컬` / `VDI` 목표 배치를 따로 저장
 - **🔁 Login Startup**: 재부팅 후 자동 실행과 앱 실행 시 엔진 자동 시작 옵션 제공
