@@ -252,21 +252,24 @@ enum Probe {
             }
         }
         let overrides: [(Int, CGEventFlags)] = [(kVK_Space, .maskControl), (kVK_ANSI_L, .maskCommand), (kVK_Tab, [])]
-        for (code, flags) in overrides {
-            let overridden = Fixture("A", "com.apple.AppStore")
-            field = "search"
-            overridden.inputs.ignoreChord = true
-            tap(overridden.app, kVK_F16)
-            waitUntil { overridden.inputs.toggles == 1 && !overridden.inputs.controlHeld }
-            // These flags describe a separate physical shortcut, arriving after
-            // all four WinMacKey edges, while the selector is still pending.
-            for down in [true, false] {
-                let event = CGEvent(keyboardEventSource: isolated, virtualKey: CGKeyCode(code), keyDown: down)!
-                event.flags = flags
-                overridden.app.feed(event)
+        for (start, bundle) in [("A", "com.apple.AppStore"), ("K", "com.apple.Music")] {
+            for (code, flags) in overrides {
+                let overridden = Fixture(start, bundle)
+                field = "search"
+                overridden.inputs.ignoreChord = start == "A"
+                overridden.inputs.rollBackNextEnglish = start == "K"
+                tap(overridden.app, kVK_F16)
+                waitUntil { overridden.inputs.toggles == 1 && !overridden.inputs.controlHeld }
+                // These flags describe a separate physical shortcut, arriving after
+                // all four WinMacKey edges, while the selector is still pending.
+                for down in [true, false] {
+                    let event = CGEvent(keyboardEventSource: isolated, virtualKey: CGKeyCode(code), keyDown: down)!
+                    event.flags = flags
+                    overridden.app.feed(event)
+                }
+                waitUntil { out.count == 2 && !overridden.state.hasPendingInputSourceVerification }
+                precondition(overridden.completed == 0 && language == start)
             }
-            waitUntil { out.count == 2 && !overridden.state.hasPendingInputSourceVerification }
-            precondition(overridden.completed == 0 && language == "A")
         }
         let menu = Fixture("A", "com.apple.AppStore")
         field = "search"
@@ -591,7 +594,9 @@ private final class Fixture {
         }
         state.localFocusWaitNanos = { [weak self] in self?.app.localFocusWaitNanos ?? 80_000_000 }
         state.localSwitchFieldIsFocused = { [weak self] in self?.app.localBufferIsStillFocused() }
-        state.prepareSearchRecovery = { [weak self] bundle in self?.app.prepareLocalSourceRecovery(searchIn: bundle) == true }
+        state.prepareSearchRecovery = { [weak self] bundle, reserveWindow in
+            self?.app.prepareLocalSourceRecovery(searchIn: bundle, reserveVerificationWindow: reserveWindow) == true
+        }
         state.prepareEnglishRecovery = { [weak self] in self?.app.prepareLocalSourceRecovery() == true }
         app.localShortcutHoldsControl = { [weak self] in self?.state.localShortcutHoldsControl == true }
         app.onLocalSwitchBufferTimeout = { [weak self] in self?.state.cancelPendingInputSourceVerification() }

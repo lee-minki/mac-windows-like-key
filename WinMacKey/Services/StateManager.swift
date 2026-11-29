@@ -15,7 +15,7 @@ class StateManager: ObservableObject {
     var localFocusWaitNanos: (() -> UInt64)?
     var onLocalSwitchUnconfirmed: (() -> Void)?
     var prepareEnglishRecovery: (() -> Bool)?
-    var prepareSearchRecovery: ((String) -> Bool)?
+    var prepareSearchRecovery: ((_ bundle: String, _ reserveVerificationWindow: Bool) -> Bool)?
     
     /// 현재 입력 소스 표시 이름 (UI 바인딩용)
     @Published var currentSourceName: String = ""
@@ -39,6 +39,7 @@ class StateManager: ObservableObject {
         var deadline: UInt64
         var recovery: SourceRecovery?
         var returnedToOriginalAt: UInt64?
+        var musicDwellOriginalDeadline: UInt64?
         var appStoreOriginalSince: UInt64?
         let focusDeadline: UInt64?
         let beginAt: UInt64
@@ -257,13 +258,31 @@ class StateManager: ObservableObject {
             // shortcut or an unidentifiable search field does not justify a write.
             guard let returned = request.returnedToOriginalAt,
                   now - returned >= Self.settleNanos else { return false }
-            return prepareSearchRecovery?(recovery.rawValue) == true
+            return prepareSearchRecovery?(recovery.rawValue, true) == true
         case .appStoreSearch:
             // A complete chord can leave the newly focused search in its old
             // language. Require repeated positive reads of that exact source.
             guard let since = request.appStoreOriginalSince, now - since >= Self.settleNanos else { return false }
-            return prepareSearchRecovery?(recovery.rawValue) == true
+            return prepareSearchRecovery?(recovery.rawValue, true) == true
         }
+    }
+
+    private func waitForMusicReturnDwell(_ request: LocalSwitch, generation: UInt64, now: UInt64) -> Bool {
+        guard request.recovery == .musicSearch, request.musicDwellOriginalDeadline == nil,
+              let returned = request.returnedToOriginalAt, request.acquiredFocus,
+              request.shortcut.didPostSpaceDown, request.shortcut.finished else { return false }
+        let readyAt = returned + Self.settleNanos
+        // The existing 165ms input buffer already covers up to 10ms beyond
+        // the 150ms source deadline. Keep both the old watchdog and cutoff.
+        guard now < readyAt, readyAt <= request.deadline + 10_000_000,
+              inputSourceManager.currentSourceID() == request.original,
+              prepareSearchRecovery?(SourceRecovery.musicSearch.rawValue, false) == true,
+              isCurrentVerification(generation), request.isFocused(),
+              uptimeNanoseconds() < request.deadline + 15_000_000,
+              inputSourceManager.currentSourceID() == request.original else { return false }
+        localSwitch?.musicDwellOriginalDeadline = request.deadline
+        localSwitch?.deadline = readyAt
+        return true
     }
 
     private func updateLocalSwitch(generation: UInt64) {
@@ -275,14 +294,17 @@ class StateManager: ObservableObject {
         }
         let now = uptimeNanoseconds()
         guard now < request.deadline else {
+            if waitForMusicReturnDwell(request, generation: generation, now: now) { return }
+            guard isCurrentVerification(generation) else { return }
+            let cutoff = (request.musicDwellOriginalDeadline ?? request.deadline) + 15_000_000
             // Only a completed native chord can be repaired. An exact selection
             // cannot toggle a target away if another client just reached it.
             if let recovery = request.recovery, request.acquiredFocus,
                request.shortcut.didPostSpaceDown, request.shortcut.finished,
-               now - request.deadline < 15_000_000,
+               now < cutoff,
                inputSourceManager.currentSourceID() == request.original,
                prepareRecovery(recovery, for: request, at: now), isCurrentVerification(generation), request.isFocused(),
-               recovery != .appStoreSearch || uptimeNanoseconds() - request.deadline < 15_000_000 {
+               recovery == .chrome || uptimeNanoseconds() < cutoff {
                 localSwitch?.recovery = nil
                 localSwitch?.deadline = uptimeNanoseconds() + 55_000_000
                 localSwitch?.targetSince = nil

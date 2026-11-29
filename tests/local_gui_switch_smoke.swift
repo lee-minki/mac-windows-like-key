@@ -132,6 +132,7 @@ private enum LocalGUISwitchSmoke {
         await staleSourceAndRollback()
         await exactEnglishRecovery()
         await musicSearchRecovery()
+        await lateMusicReturn()
         await appStoreSearchRecovery()
         await interruption()
         otherRoutes()
@@ -285,7 +286,7 @@ private enum LocalGUISwitchSmoke {
                 if ms == 27 { t.inputs.selected = target }
                 if ms == 37 { t.inputs.selected = start }
             }
-            t.state.prepareSearchRecovery = { $0 == music }
+            t.state.prepareSearchRecovery = { app, _ in app == music }
             return t
         }
         for acceptsCorrection in [true, false] {
@@ -306,12 +307,12 @@ private enum LocalGUISwitchSmoke {
         }
 
         let differentField = bounced()
-        differentField.state.prepareSearchRecovery = { _ in false }
+        differentField.state.prepareSearchRecovery = { _, _ in false }
         let foregroundChanged = bounced()
-        foregroundChanged.state.prepareSearchRecovery = { _ in foregroundChanged.focused = false; return true }
+        foregroundChanged.state.prepareSearchRecovery = { _, _ in foregroundChanged.focused = false; return true }
         let reverse = bounced(abc)
         let neverSelectedABC = Trial(korean)
-        neverSelectedABC.state.prepareSearchRecovery = { $0 == music }
+        neverSelectedABC.state.prepareSearchRecovery = { app, _ in app == music }
         let unstableReturn = bounced()
         unstableReturn.clock.onTick = { [unowned unstableReturn] ms in
             if ms == 130 { unstableReturn.inputs.selected = abc }
@@ -335,12 +336,69 @@ private enum LocalGUISwitchSmoke {
         print("PASS Music search: one exact ABC repair after observed rollback, stable target confirmation and focus/source vetoes")
     }
 
+    private static func lateMusicReturn() async {
+        func trial(start: String = korean, returnedAt: Int = 120) -> Trial {
+            let t = Trial(start)
+            t.clock.onTick = { ms in
+                if ms == 104 { t.inputs.selected = start == korean ? abc : korean }
+                if ms == returnedAt { t.inputs.selected = start }
+            }
+            return t
+        }
+        let late = trial()
+        var checks: [Int] = []
+        var reserved: [Bool] = []
+        late.state.prepareSearchRecovery = { app, reserve in
+            checks.append(late.clock.elapsedMs)
+            reserved.append(reserve)
+            return app == music
+        }
+        late.inputs.recover = { late.inputs.selected = abc; return true }
+        late.press(music)
+        await late.finish()
+        precondition(checks == [150,155] && reserved == [false,true] &&
+                     late.inputs.recoveryCalls == 1 && late.phases == completeChord &&
+                     late.completedAt.count == 1 && late.completedAt[0] >= 190)
+
+        let moved = trial()
+        moved.state.prepareSearchRecovery = { _, reserve in !reserve }
+        let override = trial()
+        override.state.prepareSearchRecovery = { _, reserve in
+            if reserve { override.inputs.selected = french }
+            return true
+        }
+        let stale = trial()
+        stale.state.prepareSearchRecovery = { _, reserve in
+            if reserve { stale.clock.elapsedMs = 166 }
+            return true
+        }
+        let oscillates = trial()
+        oscillates.state.prepareSearchRecovery = { app, _ in app == music }
+        let originalTick = oscillates.clock.onTick
+        oscillates.clock.onTick = { ms in
+            originalTick?(ms)
+            if ms == 152 { oscillates.inputs.selected = abc }
+            if ms == 154 { oscillates.inputs.selected = korean }
+        }
+        let reverse = trial(start: abc)
+        reverse.state.prepareSearchRecovery = { app, _ in app == music }
+        let tooLate = trial(returnedAt: 132)
+        tooLate.state.prepareSearchRecovery = { app, _ in app == music }
+        for t in [moved, override, stale, oscillates, reverse, tooLate] {
+            t.press(music)
+            await t.finish()
+            precondition(t.inputs.recoveryCalls == 0 && t.phases == completeChord &&
+                         t.completedAt.isEmpty && t.unconfirmed == 1)
+        }
+        print("PASS Music late rollback: one 5ms dwell, field reverified, original write cutoff retained")
+    }
+
     private static func appStoreSearchRecovery() async {
         for start in [abc, korean] {
             let target = start == abc ? korean : abc
             for writeTakesEffect in [true, false] {
                 let t = Trial(start, pair: [korean, abc])
-                t.state.prepareSearchRecovery = { $0 == store }
+                t.state.prepareSearchRecovery = { app, _ in app == store }
                 t.inputs.recover = {
                     precondition(t.clock.elapsedMs == 150 && t.phases == completeChord && t.inputs.selected == start)
                     if writeTakesEffect { t.inputs.selected = target }
@@ -361,7 +419,7 @@ private enum LocalGUISwitchSmoke {
             let target = start == abc ? korean : abc
             for interruption in [target, ""] {
                 let t = Trial(start)
-                t.state.prepareSearchRecovery = { $0 == store }
+                t.state.prepareSearchRecovery = { app, _ in app == store }
                 t.clock.onTick = { ms in
                     // Between SpaceDown and ControlUp. The original later stays
                     // selected for much longer than the recovery dwell time.
@@ -375,21 +433,21 @@ private enum LocalGUISwitchSmoke {
             }
         }
         let otherField = Trial(abc)
-        otherField.state.prepareSearchRecovery = { _ in false }
+        otherField.state.prepareSearchRecovery = { _, _ in false }
         let lostOwner = Trial(abc)
-        lostOwner.state.prepareSearchRecovery = { _ in lostOwner.focused = false; return true }
+        lostOwner.state.prepareSearchRecovery = { _, _ in lostOwner.focused = false; return true }
         let stalledCheck = Trial(abc)
-        stalledCheck.state.prepareSearchRecovery = { _ in stalledCheck.clock.elapsedMs += 20; return true }
+        stalledCheck.state.prepareSearchRecovery = { _, _ in stalledCheck.clock.elapsedMs += 20; return true }
         let menuChanged = Trial(abc)
-        menuChanged.state.prepareSearchRecovery = { _ in menuChanged.inputs.selected = french; return true }
+        menuChanged.state.prepareSearchRecovery = { _, _ in menuChanged.inputs.selected = french; return true }
         let unstableOriginal = Trial(abc)
-        unstableOriginal.state.prepareSearchRecovery = { $0 == store }
+        unstableOriginal.state.prepareSearchRecovery = { app, _ in app == store }
         unstableOriginal.clock.onTick = { ms in
             if ms == 128 { unstableOriginal.inputs.selected = "" }
             if ms == 132 { unstableOriginal.inputs.selected = abc }
         }
         let cancelledChord = Trial(abc)
-        cancelledChord.state.prepareSearchRecovery = { $0 == store }
+        cancelledChord.state.prepareSearchRecovery = { app, _ in app == store }
         cancelledChord.clock.onTick = { ms in
             if ms == 8 { cancelledChord.inputs.selected = korean }
             if ms == 17 { cancelledChord.inputs.selected = abc }

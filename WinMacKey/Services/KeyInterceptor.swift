@@ -764,24 +764,25 @@ class KeyInterceptor: ObservableObject {
         return focus.matches(requireIdentifiedField: true)
     }
 
-    func prepareLocalSourceRecovery(searchIn bundle: String? = nil) -> Bool {
+    func prepareLocalSourceRecovery(searchIn bundle: String? = nil, reserveVerificationWindow: Bool = true) -> Bool {
         guard bufferedReplayWindow == .inputSourceCommit, let focus = localReplayFocus,
               focus.resolved, focus.isForegroundOwner, focus.sameClickEpoch else { return false }
         if let bundle {
-            if bundle == "com.apple.AppStore" {
-                // A physical source shortcut or pending navigation may now
-                // own the field. Do not write an older selection over it.
-                guard focus.matches() == true, !bufferedKeyEvents.contains(where: { event in
-                    guard event.type == .keyDown else { return false }
-                    let code = Int(event.getIntegerValueField(.keyboardEventKeycode))
-                    return !event.flags.intersection([.maskCommand, .maskControl, .maskAlternate, .maskSecondaryFn]).isEmpty ||
-                        [kVK_Tab, kVK_Return, kVK_ANSI_KeypadEnter, kVK_Escape].contains(code)
-                }) else { return false }
-            }
+            // An intervening navigation or source shortcut can own the next
+            // input. Do not apply an older request in either native search.
+            guard !bufferedKeyEvents.contains(where: { event in
+                guard event.type == .keyDown else { return false }
+                let code = Int(event.getIntegerValueField(.keyboardEventKeycode))
+                return !event.flags.intersection([.maskCommand, .maskControl, .maskAlternate, .maskSecondaryFn]).isEmpty ||
+                    [kVK_Tab, kVK_Return, kVK_ANSI_KeypadEnter, kVK_Escape].contains(code)
+            }) else { return false }
+            if bundle == "com.apple.AppStore", focus.matches() != true { return false }
             guard focus.isSearchField(in: bundle) else { return false }
         }
         guard focus.matches() == true, focus.isForegroundOwner, focus.sameClickEpoch else { return false }
-        scheduleBufferedReplayFlush(after: 0.070, reason: "local-switch-timeout")
+        if reserveVerificationWindow {
+            scheduleBufferedReplayFlush(after: 0.070, reason: "local-switch-timeout")
+        }
         return true
     }
 
