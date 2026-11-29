@@ -1,0 +1,93 @@
+[
+  {
+    "id": "S1",
+    "from": "ko",
+    "sourceBeforeKeys": "qkR TjTek",
+    "sourceBeforeExpected": "밖 썼다",
+    "targetKeys": "WiN_2!",
+    "targetExpected": "WiN_2!",
+    "expected": "밖 썼다 WiN_2!",
+    "side": "left",
+    "mode": "shift-up-space"
+  },
+  {
+    "id": "S2",
+    "from": "en",
+    "sourceBeforeKeys": "aBc!?",
+    "sourceBeforeExpected": "aBc!?",
+    "targetKeys": "dO dP.",
+    "targetExpected": "얘 예.",
+    "expected": "aBc!? 얘 예.",
+    "side": "right",
+    "mode": "shift-space-up-before-f16"
+  },
+  {
+    "id": "S3",
+    "from": "ko",
+    "sourceBeforeKeys": "dO dP",
+    "sourceBeforeExpected": "얘 예",
+    "targetKeys": "Go#4?",
+    "targetExpected": "Go#4?",
+    "expected": "얘 예 Go#4?",
+    "side": "right",
+    "mode": "shift-through-f16"
+  },
+  {
+    "id": "S4",
+    "from": "en",
+    "sourceBeforeKeys": "WiN@7",
+    "sourceBeforeExpected": "WiN@7",
+    "targetKeys": "qkR TjTek.",
+    "targetExpected": "밖 썼다.",
+    "expected": "WiN@7 밖 썼다.",
+    "side": "left",
+    "mode": "space-through-f16"
+  },
+  {
+    "id": "S5",
+    "from": "ko",
+    "sourceBeforeKeys": "rkqt dlfr",
+    "sourceBeforeExpected": "값 읽",
+    "targetKeys": "Go2!",
+    "targetExpected": "Go2!",
+    "expected": "값 읽  Go2!",
+    "periodSubstitutionExpected": "값 읽. Go2!",
+    "side": "left",
+    "mode": "two-spaces-before-f16"
+  },
+  {
+    "id": "S6",
+    "from": "en",
+    "sourceBeforeKeys": "Ab_Z",
+    "sourceBeforeExpected": "Ab_Z",
+    "targetKeys": "dO dP.",
+    "targetExpected": "얘 예.",
+    "returnKeys": "aB#4",
+    "returnExpected": "aB#4",
+    "expected": "Ab_Z 얘 예. aB#4",
+    "side": "right",
+    "mode": "double-toggle"
+  },
+  {
+    "id": "S7",
+    "from": "ko",
+    "sourceBeforeKeys": "qkR",
+    "sourceBeforeExpected": "밖",
+    "targetKeys": "Bz!",
+    "targetExpected": "Bz!",
+    "expected": "밖 Bz!",
+    "side": "right",
+    "mode": "both-release-left"
+  },
+  {
+    "id": "S8",
+    "from": "en",
+    "sourceBeforeKeys": "AzB",
+    "sourceBeforeExpected": "AzB",
+    "targetKeys": "TjTek.",
+    "targetExpected": "썼다.",
+    "expected": "AzB 썼다.",
+    "side": "left",
+    "mode": "both-release-right"
+  }
+]

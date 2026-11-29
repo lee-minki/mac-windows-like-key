@@ -1,0 +1,16 @@
+[
+  {
+    "lang": "en",
+    "keys": "A  b.",
+    "expected": "A  b.",
+    "periodSubstitutionExpected": "A. b.",
+    "spaceGapsMs": [20, 650]
+  },
+  {
+    "lang": "ko",
+    "keys": "xp  go.",
+    "expected": "테  해.",
+    "periodSubstitutionExpected": "테. 해.",
+    "spaceGapsMs": [20, 650]
+  }
+]
