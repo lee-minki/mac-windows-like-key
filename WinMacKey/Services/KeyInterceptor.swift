@@ -101,7 +101,8 @@ class KeyInterceptor: ObservableObject {
     #else
     private struct LocalReplayFocus {
         let application: NSRunningApplication
-        let element: AXUIElement
+        private var element: AXUIElement?
+        var resolved: Bool { element != nil }
         let initialClickCount: UInt64
 
         static var clickCount: UInt64 {
@@ -121,15 +122,28 @@ class KeyInterceptor: ObservableObject {
             return (status, unsafeDowncast(value, to: AXUIElement.self))
         }
 
-        init?(_ application: NSRunningApplication) {
+        init(_ application: NSRunningApplication) {
             self.application = application
             initialClickCount = Self.clickCount
-            guard let element = Self.focusedElement(pid: application.processIdentifier, timeout: 0.008).1 else { return nil }
-            self.element = element
+            element = Self.focusedElement(pid: application.processIdentifier, timeout: 0.008).1
+        }
+
+        func ownsSameField(as other: Self) -> Bool {
+            guard application.processIdentifier == other.application.processIdentifier,
+                  let element, let otherElement = other.element else { return false }
+            return CFEqual(element, otherElement)
+        }
+
+        func resolving(timeout: Float) -> Self? {
+            guard application.isActive, Self.clickCount == initialClickCount else { return nil }
+            var copy = self
+            copy.element = Self.focusedElement(pid: application.processIdentifier, timeout: timeout).1
+            guard copy.resolved, application.isActive, Self.clickCount == initialClickCount else { return nil }
+            return copy
         }
 
         func matches(timeout: Float = 0.008) -> Bool? {
-            guard application.isActive, !application.isTerminated else { return false }
+            guard application.isActive, !application.isTerminated, let element else { return false }
             let (status, current) = Self.focusedElement(pid: application.processIdentifier, timeout: timeout)
             if status == .cannotComplete { return nil }
             guard let current else { return false }
@@ -137,6 +151,36 @@ class KeyInterceptor: ObservableObject {
         }
     }
     #endif
+    // The result is published once by the worker before DispatchGroup.leave.
+    // The first physical key can wait briefly for the very same AX request.
+    private final class InitialFocusRead {
+        private let group = DispatchGroup()
+        private var result: LocalReplayFocus?
+
+        init(focus: LocalReplayFocus) {
+            group.enter()
+            DispatchQueue.global(qos: .userInitiated).async { [self] in
+                defer { group.leave() }
+                let deadline = DispatchTime.now().uptimeNanoseconds + 80_000_000
+                while focus.application.isActive && LocalReplayFocus.clickCount == focus.initialClickCount {
+                    let now = DispatchTime.now().uptimeNanoseconds
+                    guard now < deadline else { break }
+                    let remaining = Float(deadline - now) / 1_000_000_000
+                    if let match = focus.resolving(timeout: remaining) {
+                        result = match
+                        break
+                    }
+                    Thread.sleep(forTimeInterval: 0.004)
+                }
+            }
+        }
+
+        func resolved(within wait: DispatchTimeInterval) -> LocalReplayFocus? {
+            guard group.wait(timeout: .now() + wait) == .success else { return nil }
+            return result
+        }
+    }
+    private var initialFocusRead: InitialFocusRead?
     private var pendingFocusRead = false
     private var localReplayFocus: LocalReplayFocus?
     private var bufferedReplayWindow: BufferedReplayWindow = .none
@@ -521,16 +565,24 @@ class KeyInterceptor: ObservableObject {
 
     func bindLocalInputBuffer(to application: NSRunningApplication?) -> Bool {
         guard bufferedReplayWindow == .inputSourceCommit,
-              let application, let focus = LocalReplayFocus(application) else { return false }
+              let application else { return false }
+        let focus = LocalReplayFocus(application)
         localReplayFocus = focus
-        // The scoped chord may wait for prior typing, then for the IME to
-        // settle. StateManager releases at or before its 150ms deadline.
-        scheduleBufferedReplayFlush(after: 0.165, reason: "local-switch-timeout")
+        initialFocusRead = focus.resolved ? nil : InitialFocusRead(focus: focus)
+        // The normal 150ms chord budget starts after up to 80ms of cold AX lookup.
+        scheduleBufferedReplayFlush(after: focus.resolved ? 0.165 : 0.245, reason: "local-switch-timeout")
         return true
     }
 
-    func localBufferIsStillFocused() -> Bool {
+    func localBufferIsStillFocused() -> Bool? {
         guard let focus = localReplayFocus, focus.application.isActive else { return false }
+        if !focus.resolved {
+            guard LocalReplayFocus.clickCount == focus.initialClickCount else { return false }
+            guard let resolved = initialFocusRead?.resolved(within: .nanoseconds(0)) else { return nil }
+            localReplayFocus = resolved
+            initialFocusRead = nil
+            return true
+        }
         // While the keyboard is held, no buffered navigation key has reached
         // the app. A pointer action may already have moved the insertion point.
         return LocalReplayFocus.clickCount == focus.initialClickCount || focus.matches() == true
@@ -696,6 +748,25 @@ class KeyInterceptor: ObservableObject {
         logEvent(finalEvent, startTime: startTime, originalKey: keyCode, mappedKey: mappedKeyCode)
 
         cancelLocalInputBufferIfAppChanged()
+        if shouldBufferMappedEvent(finalEvent, mappedKeyCode: mappedKeyCode),
+           let focus = localReplayFocus, !focus.resolved {
+            // Anchor identity before withholding the very first real key. If
+            // the app still cannot identify its field, let the physical input
+            // through in order. No synthetic modifier was pressed while cold.
+            if let resolved = initialFocusRead?.resolved(within: .milliseconds(80)),
+               resolved.application.isActive, LocalReplayFocus.clickCount == focus.initialClickCount {
+                localReplayFocus = resolved
+                initialFocusRead = nil
+            } else {
+                let reason: String
+                if !focus.application.isActive { reason = "foreground PID changed" }
+                else if LocalReplayFocus.clickCount != focus.initialClickCount { reason = "pointer changed" }
+                else { reason = "AX field unavailable at first key deadline" }
+                logger.warning("Local switch cancelled before buffering first physical key: \(reason, privacy: .public)")
+                onLocalSwitchBufferTimeout?()
+                flushBufferedKeyEvents(reason: "local-focus-unavailable", verifiedFocus: false)
+            }
+        }
         if shouldBufferMappedEvent(finalEvent, mappedKeyCode: mappedKeyCode) {
             if localReplayFocus != nil && finalEvent.flags.contains(.maskControl),
                !CGEventSource.keyState(.hidSystemState, key: CGKeyCode(kVK_Control)),
@@ -841,6 +912,7 @@ class KeyInterceptor: ObservableObject {
         if reason == "local-switch-timeout", localReplayFocus != nil, verifiedFocus == nil {
             // An overloaded main run loop may run this wall-clock deadline
             // before StateManager resumes its own timer. Balance the chord first.
+            logger.warning("Local switch input buffer reached its watchdog deadline")
             onLocalSwitchBufferTimeout?()
         }
 
@@ -869,6 +941,7 @@ class KeyInterceptor: ObservableObject {
             }
         }
         pendingFocusRead = false
+        initialFocusRead = nil
         let activeWindow = bufferedReplayWindow
         let focus = localReplayFocus
         localReplayFocus = nil
@@ -897,9 +970,16 @@ class KeyInterceptor: ObservableObject {
                     onInputSourceToggle?()
                     let following = events.dropFirst(i + 1)
                     if bufferedReplayWindow == .inputSourceCommit {
-                        // The second request may have fallen back to the standard
-                        // shortcut. Keep all following events with their owner.
-                        if localReplayFocus == nil { localReplayFocus = focus }
+                        // These events already belonged to the first field before
+                        // the second F16 began. Never assign them to a new owner.
+                        if let rebound = localReplayFocus, rebound.resolved, !focus.ownsSameField(as: rebound) {
+                            onLocalSwitchBufferTimeout?()
+                            cancelPendingBufferedReplay(dropBufferedEvents: true)
+                            releaseOnlyPreviouslyDeliveredKeys(following, in: focus)
+                            return
+                        }
+                        localReplayFocus = focus
+                        initialFocusRead = nil
                         bufferedKeyEvents.append(contentsOf: following)
                     } else {
                         releaseOnlyPreviouslyDeliveredKeys(following, in: focus)
@@ -960,6 +1040,7 @@ class KeyInterceptor: ObservableObject {
             releaseOnlyPreviouslyDeliveredKeys(bufferedKeyEvents[...], in: focus)
         }
         pendingFocusRead = false
+        initialFocusRead = nil
         localReplayFocus = nil
         bufferedReplayWindow = .none
         bufferedReplayStartedAt = 0

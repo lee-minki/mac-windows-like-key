@@ -265,7 +265,7 @@ class AppState: ObservableObject {
             self?.keyInterceptor.bindLocalInputBuffer(to: NSWorkspace.shared.frontmostApplication) ?? false
         }
         stateManager.localSwitchFieldIsFocused = { [weak self] in
-            self?.keyInterceptor.localBufferIsStillFocused() == true
+            self?.keyInterceptor.localBufferIsStillFocused()
         }
         stateManager.onLocalSwitchUnconfirmed = { [weak self] in
             self?.keyInterceptor.endUnconfirmedInputSourceCommitWindow()
@@ -322,9 +322,7 @@ class AppState: ObservableObject {
         keyInterceptor.cachedBundleId = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
         contextManager.onAppChanged = { [weak self] bundleId, appName in
             guard let self = self else { return }
-            // A delayed retry belongs to the app that requested it, even when both
-            // the old and new apps use the same local/terminal context category.
-            self.stateManager.cancelPendingInputSourceVerification()
+            self.stateManager.handleApplicationActivation()
             self.keyInterceptor.cancelLocalInputBufferIfAppChanged()
             self.keyInterceptor.cachedBundleId = bundleId.isEmpty ? nil : bundleId
 

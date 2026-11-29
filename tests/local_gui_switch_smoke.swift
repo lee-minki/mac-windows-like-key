@@ -207,7 +207,7 @@ private enum LocalGUISwitchSmoke {
         noField.state.onLocalSwitchStarted = { false }
         noField.press(chrome)
         await noField.finish()
-        precondition(noField.phases.isEmpty && noField.inputs.legacyShortcuts == 1 &&
+        precondition(noField.phases.isEmpty && noField.inputs.legacyShortcuts == 0 && noField.unconfirmed == 1 &&
                      noField.completedAt.isEmpty, "focused field unavailable")
 
         let rejected = Trial(abc)
@@ -229,8 +229,45 @@ private enum LocalGUISwitchSmoke {
         precondition(delayed.phaseTimes.first == 20 && delayed.phases == completeChord &&
                      delayed.completedAt.count == 1)
 
+        let cold = Trial(korean)
+        cold.state.localSwitchFieldIsFocused = { cold.clock.elapsedMs < 79 ? nil : true }
+        cold.onPhase = { [unowned cold] phase in
+            if phase == "Control↑" { cold.inputs.selected = abc }
+        }
+        cold.press(store)
+        await cold.finish()
+        precondition(cold.phases == completeChord && cold.phaseTimes.first == 79 &&
+                     cold.completedAt == [177] && cold.inputs.legacyShortcuts == 0)
+        let lateActivation = Trial(korean)
+        lateActivation.state.localSwitchFieldIsFocused = { lateActivation.clock.elapsedMs < 15 ? nil : true }
+        lateActivation.clock.onTick = { ms in
+            if ms == 6 || ms == 27 { lateActivation.state.handleApplicationActivation() }
+        }
+        lateActivation.onPhase = { [unowned lateActivation] phase in
+            if phase == "Space↓" { lateActivation.inputs.selected = abc }
+        }
+        lateActivation.press(store)
+        await lateActivation.finish()
+        precondition(lateActivation.phases == completeChord && lateActivation.completedAt.count == 1)
+        let differentActivation = Trial(korean)
+        differentActivation.clock.onTick = { ms in
+            if ms == 8 {
+                differentActivation.focused = false
+                differentActivation.state.handleApplicationActivation()
+            }
+        }
+        differentActivation.press(store)
+        await differentActivation.finish()
+        precondition(differentActivation.phases == ["Control↓", "Control↑"] &&
+                     differentActivation.completedAt.isEmpty && differentActivation.inputs.legacyShortcuts == 0)
+        let coldDrift = Trial(abc)
+        coldDrift.state.localSwitchFieldIsFocused = { coldDrift.clock.elapsedMs < 10 ? nil : false }
+        coldDrift.press(chrome)
+        await coldDrift.finish()
+        precondition(coldDrift.phases.isEmpty && coldDrift.unconfirmed == 1 &&
+                     coldDrift.inputs.legacyShortcuts == 0)
         let field = Trial(abc)
-        field.state.localSwitchFieldIsFocused = { false }
+        field.state.localSwitchFieldIsFocused = { field.clock.elapsedMs == 0 }
         field.press(store)
         await field.finish()
         precondition(field.phases == ["Control↓", "Control↑"] && field.completedAt.isEmpty &&

@@ -11,7 +11,7 @@ class StateManager: ObservableObject {
     var onSystemInputSourceChanged: (() -> Void)?
     var onInputSourceToggleVerificationFailed: (() -> Void)?
     var onLocalSwitchStarted: (() -> Bool)?
-    var localSwitchFieldIsFocused: (() -> Bool)?
+    var localSwitchFieldIsFocused: (() -> Bool?)?
     var onLocalSwitchUnconfirmed: (() -> Void)?
     
     /// 현재 입력 소스 표시 이름 (UI 바인딩용)
@@ -28,7 +28,8 @@ class StateManager: ObservableObject {
     private struct LocalSwitch {
         let target: String
         let original: String
-        let startedAt: UInt64
+        let deadline: UInt64
+        let focusDeadline: UInt64?
         let beginAt: UInt64
         let isFocused: () -> Bool
         let shortcut: LocalInputShortcut
@@ -38,6 +39,7 @@ class StateManager: ObservableObject {
     private let uptimeNanoseconds: () -> UInt64
     // Chrome and App Store previously reattached their old IME within 7–33ms.
     private static let settleNanos: UInt64 = 35_000_000
+    private static let initialFocusBudgetNanos: UInt64 = 80_000_000
     private static let localTimeoutNanos: UInt64 = 150_000_000
     var hasPendingInputSourceVerification: Bool { inputSourcePollTask != nil }
     private var verificationGeneration: UInt64 = 0
@@ -85,6 +87,19 @@ class StateManager: ObservableObject {
         commitWindowCompleted = true
     }
     
+    func handleApplicationActivation() {
+        if let request = localSwitch {
+            // AppKit may report activation after F16 already captured the new
+            // frontmost PID. This notification does not transfer that request.
+            if request.isFocused() {
+                logger.info("Local switch kept after activation of its foreground owner")
+                return
+            }
+            logger.info("Local switch cancelled on activation of a different foreground owner")
+        }
+        cancelPendingInputSourceVerification()
+    }
+
     /// 언어 페어 설정 (AppState에서 호출)
     func configurePair(source1: String, source2: String) {
         cancelPendingInputSourceVerification()
@@ -187,20 +202,25 @@ class StateManager: ObservableObject {
         }
         let generation = verificationGeneration
         let canBuffer = onLocalSwitchStarted?() ?? true
-        guard generation == verificationGeneration, isFocused() else { return }
+        guard generation == verificationGeneration else { return }
+        guard isFocused() else {
+            logger.info("Local switch cancelled while binding the foreground owner")
+            finishLocalSwitch(confirmed: false)
+            return
+        }
         guard canBuffer else {
-            // No focused AX element to safely own a long-held chord. Use the
-            // legacy single shortcut with its normal commit window.
-            commitWindowCompleted = false
-            inputSourceManager.toggleViaKeyboardShortcut()
-            logger.warning("No focused element for local switch; posted one standard shortcut")
+            finishLocalSwitch(confirmed: false)
             return
         }
         let now = uptimeNanoseconds()
-        localSwitch = LocalSwitch(target: target, original: source, startedAt: now,
+        let cold = localSwitchFieldIsFocused.map { $0() == nil } ?? false
+        let focusDeadline = cold ? now + Self.initialFocusBudgetNanos : nil
+        localSwitch = LocalSwitch(target: target, original: source,
+                                  deadline: (focusDeadline ?? now) + Self.localTimeoutNanos,
+                                  focusDeadline: focusDeadline,
                                   beginAt: min(selectNotBefore, now + 25_000_000),
                                   isFocused: isFocused, shortcut: shortcut)
-        logger.info("Local GUI switch requested: from=\(source, privacy: .public) target=\(target, privacy: .public)")
+        logger.info("Local GUI switch requested: from=\(source, privacy: .public) target=\(target, privacy: .public) coldFocus=\(cold)")
         updateLocalSwitch(generation: generation)
         guard generation == verificationGeneration else { return }
         inputSourcePollTask = Task { @MainActor [weak self] in
@@ -214,24 +234,38 @@ class StateManager: ObservableObject {
     private func updateLocalSwitch(generation: UInt64) {
         guard isCurrentVerification(generation), let request = localSwitch else { return }
         guard request.isFocused() else {
+            logger.info("Local switch cancelled after foreground PID changed during polling")
             cancelPendingInputSourceVerification()
             return
         }
         let now = uptimeNanoseconds()
-        guard now - request.startedAt < Self.localTimeoutNanos else {
+        guard now < request.deadline else {
             finishLocalSwitch(confirmed: false)
             return
         }
         guard now >= request.beginAt else { return }
         if !request.shortcut.hasSentSpace {
+            if request.shortcut.willPressKey(at: now), let fieldIsFocused = localSwitchFieldIsFocused {
+                guard let focused = fieldIsFocused() else {
+                    if let deadline = request.focusDeadline, now >= deadline {
+                        logger.warning("Local switch cancelled at initial AX focus deadline")
+                        finishLocalSwitch(confirmed: false)
+                    }
+                    return
+                }
+                guard focused else {
+                    logger.info("Local switch cancelled on field or pointer change before shortcut press")
+                    finishLocalSwitch(confirmed: false)
+                    return
+                }
+            }
             // A source selected from the menu during the lead-in must not be
             // toggled away by our still-pending Space. Foreground PID alone
             // also cannot detect focus moving to another field in the same app.
             let pendingSource = inputSourceManager.currentSourceID()
             if pendingSource == request.target {
                 request.shortcut.cancel()
-            } else if pendingSource != request.original ||
-                      (request.shortcut.willPressSpace(at: now) && localSwitchFieldIsFocused?() == false) {
+            } else if pendingSource != request.original {
                 finishLocalSwitch(confirmed: false)
                 return
             }

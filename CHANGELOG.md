@@ -10,7 +10,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Fixed
 
-- 로컬 Chrome과 App Store에서 ABC와 두벌식을 오갈 때 오른쪽 Command가 왼쪽 Control과 Space의 누름·뗌을 실제 단축키 순서로 전달합니다. 전환 직후 원래 언어로 돌아오는 현상과 첫 글자 입력을 확인하는 절차를 추가했습니다. [이슈 #12](https://github.com/lee-minki/mac-windows-like-key/issues/12)
+- Chrome 주소창과 웹 입력칸, App Store 검색칸에서 오른쪽 Command로 ABC와 두벌식을 전환한 직후 원래 언어로 돌아오던 문제를 수정했습니다. 새 입력칸의 첫 전환과 같은 칸에서 빠르게 다시 전환하는 경우를 함께 처리합니다. [이슈 #12](https://github.com/lee-minki/mac-windows-like-key/issues/12)
 
 ---
 

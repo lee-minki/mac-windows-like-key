@@ -27,7 +27,7 @@ final class LocalInputShortcut {
     init(post: @escaping (Edge) -> Void) { self.post = post }
     var finished: Bool { next == nil }
     var hasSentSpace: Bool { next == .spaceUp || next == .controlUp || next == nil }
-    func willPressSpace(at now: UInt64) -> Bool { next == .spaceDown && now >= due }
+    func willPressKey(at now: UInt64) -> Bool { (next == .controlDown || next == .spaceDown) && now >= due }
 
     func advance(at now: UInt64) {
         guard let edge = next, now >= due else { return }

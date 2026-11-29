@@ -10,13 +10,27 @@ enum Probe {
         var processIdentifier: pid_t { 4242 }
     }
     struct Focus {
-        let original: String
+        private var original: String?
+        var resolved: Bool { original != nil }
         let application = Origin()
-        static var clickCount: UInt64 { 0 }
+        static var clickCount: UInt64 { Probe.clicks }
         let initialClickCount = Self.clickCount
-        init?(_ app: NSRunningApplication) {
-            guard canIdentify else { return nil }
-            original = field
+        private let readyAt: DispatchTime
+        private let available: Bool
+        init(_ app: NSRunningApplication) {
+            available = canIdentify
+            readyAt = .now() + .milliseconds(coldDelayMs)
+            original = available && coldDelayMs == 0 ? field : nil
+        }
+        func ownsSameField(as other: Self) -> Bool {
+            original != nil && original == other.original
+        }
+        func resolving(timeout: Float) -> Self? {
+            guard available, DispatchTime.now() >= readyAt,
+                  appActive, initialClickCount == Self.clickCount else { return nil }
+            var copy = self
+            copy.original = field
+            return copy
         }
         func matches(timeout: Float = 0.008) -> Bool? {
             if delayFieldRead && timeout < 0.08 { return nil }
@@ -29,6 +43,8 @@ enum Probe {
         let language: String
         let via: String
     }
+    static var clicks: UInt64 = 0
+    static var coldDelayMs = 0
     static var canIdentify = true
     static var appActive = true
     static var delayFieldRead = false
@@ -106,6 +122,40 @@ enum Probe {
         waitUntil { out.count == 2 }
         precondition(out.map(\.via) == ["replay", "replay"] && out.allSatisfy { $0.language == "K" })
 
+        for bundle in ["com.google.Chrome", "com.apple.AppStore"] {
+            let cold = Fixture("K", bundle)
+            coldDelayMs = 30
+            tap(cold.app, kVK_F16)
+            tap(cold.app, kVK_ANSI_R)
+            tap(cold.app, kVK_ANSI_K)
+            waitUntil { out.count == 4 }
+            precondition(cold.inputs.legacy == 0 && cold.inputs.toggles == 1 && cold.completed == 1)
+            precondition(out.allSatisfy { $0.language == "A" && $0.via == "replay" })
+            precondition(out.map(\.code) == [kVK_ANSI_R, kVK_ANSI_R, kVK_ANSI_K, kVK_ANSI_K])
+        }
+        let moved = Fixture("K", "com.apple.AppStore")
+        coldDelayMs = 35
+        tap(moved.app, kVK_F16)
+        clicks += 1
+        field = "new field"
+        tap(moved.app, kVK_ANSI_R)
+        precondition(out.map(\.via) == ["pass", "pass"] && moved.inputs.toggles == 0 &&
+                     moved.inputs.legacy == 0 && moved.completed == 0)
+        let unavailable = Fixture("K", "com.google.Chrome")
+        canIdentify = false
+        tap(unavailable.app, kVK_F16)
+        tap(unavailable.app, kVK_ANSI_R)
+        precondition(out.map(\.via) == ["pass", "pass"] && unavailable.inputs.toggles == 0 &&
+                     unavailable.inputs.legacy == 0)
+        let queuedDrift = Fixture("K", "com.google.Chrome")
+        tap(queuedDrift.app, kVK_F16)
+        tap(queuedDrift.app, kVK_ANSI_J)
+        tap(queuedDrift.app, kVK_F16)
+        tap(queuedDrift.app, kVK_ANSI_R)
+        queuedDrift.beforeBind = { field = "replacement" }
+        waitUntil { queuedDrift.inputs.requests == 2 && !queuedDrift.state.hasPendingInputSourceVerification }
+        precondition(out.map(\.code) == [kVK_ANSI_J, kVK_ANSI_J] && queuedDrift.inputs.toggles == 1 &&
+                     queuedDrift.inputs.legacy == 0)
         let fallback = Fixture("K", "com.google.Chrome")
         tap(fallback.app, kVK_F16)
         tap(fallback.app, kVK_ANSI_J)
@@ -114,13 +164,14 @@ enum Probe {
         canIdentify = false  // The second F16 cannot obtain a fresh AX identity.
         waitUntil { out.count == 4 }
         precondition(out.map(\.code) == [kVK_ANSI_J, kVK_ANSI_J, kVK_ANSI_R, kVK_ANSI_R])
-        precondition(out.map(\.down) == [true, false, true, false] && fallback.inputs.legacy == 1)
+        precondition(out.map(\.down) == [true, false, true, false] && fallback.inputs.legacy == 0 && fallback.inputs.toggles == 2 && fallback.completed == 2)
         print("local_gui_replay_smoke: PASS (queued F16, focus change, burst and fallback)")
     }
 }
 
 private final class Inputs: InputSourceManager {
     var requests = 0
+    var toggles = 0
     var legacy = 0
     override init() {
         super.init()
@@ -134,7 +185,7 @@ private final class Inputs: InputSourceManager {
     override func makeLocalInputShortcut() -> LocalInputShortcut? {
         requests += 1
         return LocalInputShortcut { edge in
-            if case .spaceDown = edge { Probe.language = Probe.language == "A" ? "K" : "A" }
+            if case .spaceDown = edge { self.toggles += 1; Probe.language = Probe.language == "A" ? "K" : "A" }
         }
     }
     override func toggleDirectly() -> Bool { fatalError("unexpected TIS selection") }
@@ -147,6 +198,7 @@ private final class Fixture {
     let inputs = Inputs()
     let state: StateManager
     var completed = 0
+    var beforeBind: (() -> Void)?
 
     init(_ start: String, _ bundle: String) {
         Probe.language = start
@@ -155,11 +207,17 @@ private final class Fixture {
         Probe.appActive = true
         Probe.delayFieldRead = false
         Probe.canIdentify = true
+        Probe.clicks = 0
+        Probe.coldDelayMs = 0
         state = StateManager(inputSourceManager: inputs, observeSystemChanges: false)
         app.cachedBundleId = bundle
         app.loadCustomMappings([:])
-        state.onLocalSwitchStarted = { [weak self] in self?.app.bindLocalInputBuffer(to: .current) == true }
-        state.localSwitchFieldIsFocused = { [weak self] in self?.app.localBufferIsStillFocused() == true }
+        state.onLocalSwitchStarted = { [weak self] in
+            self?.beforeBind?()
+            return self?.app.bindLocalInputBuffer(to: .current) == true
+        }
+        state.localSwitchFieldIsFocused = { [weak self] in self?.app.localBufferIsStillFocused() }
+        app.onLocalSwitchBufferTimeout = { [weak self] in self?.state.cancelPendingInputSourceVerification() }
         app.onInputSourceToggle = { [unowned self] in
             app.beginInputSourceCommitWindow()
             state.handleTrigger(isVdiMode: false, localGUIBundleID: bundle, selectNotBefore: app.localSwitchNotBefore,
