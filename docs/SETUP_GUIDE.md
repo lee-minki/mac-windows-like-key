@@ -3,7 +3,7 @@
 ## 변경 요약
 
 한영전환 방식이 다음처럼 분리되었습니다.
-- 로컬 Chrome·App Store와 TextEdit 등 일반 앱은 `Control+Space`를 사용합니다.
+- 로컬 Chrome·App Store·Apple Music와 TextEdit 등 일반 앱은 `Control+Space`를 사용합니다.
 - Windows VDI: `F16 릴레이 키 주입`
 - Mac → Mac 원격 / 화면 공유: 별도 검증 전. 입력 전달 방식과 원격 Mac의 설치 필요 여부를 단정하지 않습니다.
 
@@ -50,16 +50,18 @@ v1.3.8 이후 빌드는 **Apple Developer ID 서명 + 공증(Notarization)** 을
 
 ## STEP 1: macOS 입력소스 전환 단축키 설정
 
-Chrome, App Store, TextEdit에서 시스템 단축키를 사용할 수 있도록 아래 항목을 설정하세요.
+Chrome, App Store, Apple Music, TextEdit에서 시스템 단축키를 사용할 수 있도록 아래 항목을 설정하세요.
 
 WinMac Key는 Right Command를 누르면 현재 컨텍스트에 따라 다음 중 하나를 전송합니다.
-- 로컬 일반 앱은 `Control+Space`를 사용합니다. Chrome·App Store의 ABC·두벌식 처리 조건은 아래에서 확인하세요.
+- 로컬 일반 앱은 `Control+Space`를 사용합니다. Chrome·App Store·Apple Music의 ABC·두벌식 처리 조건은 아래에서 확인하세요.
 - Windows VDI: `F16`
 - 원격 Mac / 화면 공유: 별도 검증 전까지 로컬 macOS와 동일 동작을 보장하지 않습니다.
 
-### 로컬 Chrome과 App Store
+<a id="로컬-chrome과-app-store"></a>
 
-1.8.8부터 WinMac Key에 설정한 두 입력 소스가 **ABC와 한국어 두벌식**이고 현재 그중 하나를 사용 중이면 오른쪽 Command가 macOS에 왼쪽 Control과 Space의 누름과 뗌을 순서대로 전달합니다. 시스템 설정에서 ‘이전 입력 소스 선택’을 Control+Space로 켜 두세요. Chrome 주소창과 웹 입력칸, App Store 검색칸에 적용됩니다. Chrome에서 전환 뒤 두벌식으로 되돌아가면, 같은 입력칸에 포커스가 있는지 확인한 뒤 ABC를 한 번 직접 선택해 이어 입력한 영문을 전달합니다. 다른 입력 소스 조합에서도 기존 단축키를 사용할 수 있습니다.
+### Chrome, App Store, Apple Music에서 한영 전환
+
+1.8.8부터 WinMac Key에 설정한 두 입력 소스가 **ABC와 한국어 두벌식**이고 현재 그중 하나를 사용 중이면 오른쪽 Command가 macOS에 왼쪽 Control과 Space의 누름과 뗌을 순서대로 전달합니다. 시스템 설정에서 ‘이전 입력 소스 선택’을 Control+Space로 켜 두세요. Chrome 주소창과 웹 입력칸, App Store와 Apple Music의 검색칸에 적용됩니다. Chrome에서 전환 뒤 두벌식으로 되돌아가면, 같은 입력칸에 포커스가 있는지 확인한 뒤 ABC를 한 번 직접 선택해 이어 입력한 영문을 전달합니다. 다른 입력 소스 조합에서도 기존 단축키를 사용할 수 있습니다.
 
 App Store를 막 열고 검색칸을 클릭한 경우에는 macOS가 잠시 이전 목록에 포커스가 있다고 보고할 수 있습니다. 이때 바로 전환 키를 누르고 입력해도 WinMac Key는 클릭한 검색칸에 포커스가 도착했는지 확인한 뒤 보류한 키를 순서대로 전달합니다.
 
@@ -341,7 +343,7 @@ v1.8.5와 v1.8.6에서는 macOS가 앱 번들에서 분리된 설치 도우미�
 5. **HID 매핑 검증**: 마지막 적용·복원에서 읽어 확인한 결과입니다. 나중에 다른 도구가 변경했는지 계속 감시한다는 뜻은 아닙니다.
 6. **현재 Mac 입력 소스 / 조합 확인 범위**(1.8.6): 진단 시 선택된 입력 소스 이름·ID입니다. ‘한’ 또는 두벌식으로 표시되어도 현재 입력창이 한글을 정상 조합했다는 뜻은 아닙니다. 실제 출력과 VDI 내부 입력 언어는 별도로 확인해야 합니다.
 
-로컬 Chrome·App Store는 [입력 소스 쌍](#로컬-chrome과-app-store)을 확인하고, 시스템 단축키를 사용하는 앱은 STEP 1에서 Control+Space 설정을 확인하세요. VDI는 아래의 Horizon 설정을 확인합니다. F16이 관측되었다고 원격 Windows 전환까지 성공한 것은 아닙니다.
+로컬 Chrome·App Store·Apple Music는 [입력 소스 쌍](#chrome-app-store-apple-music에서-한영-전환)을 확인하고, 시스템 단축키를 사용하는 앱은 STEP 1에서 Control+Space 설정을 확인하세요. VDI는 아래의 Horizon 설정을 확인합니다. F16이 관측되었다고 원격 Windows 전환까지 성공한 것은 아닙니다.
 
 ### "한글이 조합 중 사라지거나, ‘한’인데 영문이 입력돼요"
 

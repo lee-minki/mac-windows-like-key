@@ -11,6 +11,7 @@ private let abc = "com.apple.keylayout.ABC"
 private let korean = "com.apple.inputmethod.Korean.2SetKorean"
 private let chrome = "com.google.Chrome"
 private let store = "com.apple.AppStore"
+private let music = "com.apple.Music"
 private let french = "com.apple.keylayout.French"
 
 private func phaseName(_ phase: LocalInputShortcut.Edge) -> String {
@@ -161,7 +162,7 @@ private enum LocalGUISwitchSmoke {
     }
 
     private static func bothDirections() async {
-        for app in [chrome, store] {
+        for app in [chrome, store, music] {
             for (start, target) in [(abc, korean), (korean, abc)] {
                 for pair in [[abc, korean], [korean, abc]] {
                     let test = Trial(start, pair: pair)
@@ -244,7 +245,7 @@ private enum LocalGUISwitchSmoke {
             precondition(t.inputs.recoveryCalls == 1 && t.phases == completeChord && t.completedAt.count == 1 && (185...188).contains(t.completedAt[0]), "bounce=\(bounced) repairs=\(t.inputs.recoveryCalls) completed=\(t.completedAt) phases=\(t.phases)")
         }
 
-        for (app, start, ownsField) in [(store, korean, true), (chrome, abc, true), (chrome, korean, false)] {
+        for (app, start, ownsField) in [(store, korean, true), (music, korean, true), (chrome, abc, true), (chrome, korean, false)] {
             let t = Trial(start)
             t.state.prepareEnglishRecovery = { ownsField }
             t.press(app)

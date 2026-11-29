@@ -10,7 +10,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Fixed
 
-- Chrome 주소창과 웹 입력칸, App Store 검색칸에서 오른쪽 Command로 ABC와 두벌식을 전환한 직후 원래 언어로 돌아오던 문제를 수정했습니다. App Store 검색칸을 클릭하면서 전환하거나 Chrome에서 한영을 오가며 대소문자를 입력하는 경우도 처리합니다. 입력 도중 다른 앱으로 이동하면 이전 앱에서 보류한 키가 새 입력칸으로 넘어가지 않게 했습니다. [이슈 #12](https://github.com/lee-minki/mac-windows-like-key/issues/12)
+- Chrome 주소창과 웹 입력칸, App Store와 Apple Music 검색칸에서 오른쪽 Command로 ABC와 두벌식을 전환한 직후 원래 언어로 돌아오던 문제를 수정했습니다. App Store 검색칸을 클릭하면서 전환하거나 Chrome에서 한영을 오가며 대소문자를 입력하는 경우도 처리합니다. 입력 도중 다른 앱으로 이동하면 이전 앱에서 보류한 키가 새 입력칸으로 넘어가지 않게 했습니다. [이슈 #12](https://github.com/lee-minki/mac-windows-like-key/issues/12)
 
 ---
 

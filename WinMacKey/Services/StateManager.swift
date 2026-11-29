@@ -112,7 +112,7 @@ class StateManager: ObservableObject {
         refreshCurrentSource()
     }
     
-    /// - 로컬 Chrome·App Store의 ABC/두벌식: 왼쪽 Control+Space의 눌림·해제를 전달하고 목표 소스를 검증
+    /// - 로컬 Chrome·App Store·음악의 ABC/두벌식: 왼쪽 Control+Space의 눌림·해제를 전달하고 목표 소스를 검증
     /// - 그 외 GUI: Control+Space
     /// - Windows VDI: F16 릴레이 키
     /// 실제 상태 갱신은 macOS 입력소스 변경 알림에서 처리됩니다.
@@ -129,7 +129,7 @@ class StateManager: ObservableObject {
             logger.info("Toggle triggered: was \(beforeName), posted F16 relay for VDI")
             return
         }
-        if let app = localGUIBundleID, (app == "com.google.Chrome" || app == "com.apple.AppStore"),
+        if let app = localGUIBundleID, ["com.google.Chrome", "com.apple.AppStore", "com.apple.Music"].contains(app),
                   Set([inputSourceManager.source1ID, inputSourceManager.source2ID]) ==
                     ["com.apple.keylayout.ABC", "com.apple.inputmethod.Korean.2SetKorean"] {
             let source = inputSourceManager.currentSourceID()
