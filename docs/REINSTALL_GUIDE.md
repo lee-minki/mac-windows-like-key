@@ -23,7 +23,7 @@
 
 v1.8.7부터 다운로드한 업데이트 파일을 새 서명 키로 검증합니다. v1.8.6 이하에서는 업데이트 알림이 떠도 새 서명을 확인할 수 없어 **공식 DMG로 한 번 수동 설치**해야 합니다. 키보드 프로필, 장치 바인딩, 스크롤 방향 설정은 보존됩니다.
 
-1. 공식 릴리스에서 **v1.8.7**을 확인하고 `WinMacKey-v1.8.7.dmg`를 받습니다. [GitHub Releases](https://github.com/lee-minki/mac-windows-like-key/releases)
+1. 공식 릴리스에서 `WinMacKey-v1.8.7.dmg`를 받습니다. [v1.8.7 배포 파일](https://github.com/lee-minki/mac-windows-like-key/releases/tag/v1.8.7)
 2. 메뉴바에서 실행 중인 WinMacKey를 종료합니다. 스크롤 시험판을 사용하는 경우에는 시험판을 종료합니다.
 3. DMG를 열고 `WinMacKey.app`을 **응용 프로그램** 폴더로 드래그해 **대치**를 선택합니다.
 4. `/Applications/WinMacKey.app`을 실행한 뒤 버전 1.8.7과 메뉴바의 엔진 상태를 확인합니다. 이후 버전은 메뉴바의 **업데이트 확인**에서 설치할 수 있습니다.
