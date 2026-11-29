@@ -6,6 +6,7 @@ import Carbon.HIToolbox
 enum Probe {
     struct Origin {
         var isActive: Bool { Probe.appActive }
+        var bundleIdentifier: String? { Probe.bundle }
         var isTerminated: Bool { false }
         var processIdentifier: pid_t { 4242 }
     }
@@ -54,6 +55,13 @@ enum Probe {
             copy.original = currentField
             return copy
         }
+        func replayFieldCheck(timeout: Float) -> KeyInterceptor.ReplayFieldCheck {
+            guard isForegroundOwner else { return .owner }
+            guard original != nil else { return .unbound }
+            if replayReadBusy() { return .init(status: replayUnavailableStatus, sameElement: nil) }
+            guard let same = matches(timeout: timeout, requireIdentifiedField: true) else { return .busy }
+            return .init(status: .success, sameElement: same)
+        }
         func matches(timeout: Float = 0.008, requireIdentifiedField: Bool = false) -> Bool? {
             if requireIdentifiedField, readLock.withLock({
                 guard unavailableIdentifiedReads > 0 else { return false }
@@ -91,6 +99,7 @@ enum Probe {
     static var secureInputEnabled = false
     static var afterDelivery: ((Int, CGEventType, String) -> Void)?
     static var redirectAfterWorkerRead = false
+    static var replayUnavailableStatus: AXError = .cannotComplete
     static var delayFieldRead = false
     static var unavailableIdentifiedReads = 0
     private static let readLock = NSLock()
@@ -153,6 +162,79 @@ enum Probe {
             RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.001))
         }
         precondition(condition(), "timed out waiting for replay at line \(line)")
+    }
+
+    @MainActor private static func testDelayedChromeReplay() {
+        typealias Check = KeyInterceptor.ReplayFieldCheck
+        precondition(Check(status: .success, sameElement: true).match == true)
+        precondition(Check(status: .success, sameElement: false).match == false)
+        precondition(Check(status: .invalidUIElement, sameElement: nil).match == false)
+        for status in [AXError.noValue, .success, .cannotComplete] {
+            precondition(Check(status: status, sameElement: nil).match == nil)
+        }
+
+        for (status, delay) in [(AXError.cannotComplete, 650), (.noValue, 550), (.success, 120)] {
+            let f = Fixture("A", "com.google.Chrome")
+            f.beforeReplay = {
+                replayUnavailableStatus = status
+                busyReplayReads(for: delay)
+            }
+            tap(f.app, kVK_F16)
+            tap(f.app, kVK_ANSI_R)
+            waitUntil { unavailableReplayReads >= 2 }
+            precondition(out.isEmpty)
+            // A second switch and its following key arrive in the same field
+            // during the first wait. Their language boundary must stay ordered.
+            tap(f.app, kVK_ANSI_K)
+            tap(f.app, kVK_F16)
+            tap(f.app, kVK_ANSI_J)
+            f.beforeReplay = nil
+            waitUntil { out.count == 6 }
+            precondition(out.map(\.code) == [kVK_ANSI_R, kVK_ANSI_R, kVK_ANSI_K, kVK_ANSI_K, kVK_ANSI_J, kVK_ANSI_J])
+            precondition(out.map(\.language) == ["K", "K", "K", "K", "A", "A"])
+            precondition(out.allSatisfy { $0.via == "replay" } && f.completed == 2 && !f.inputs.controlHeld)
+        }
+
+        for flags: CGEventFlags in [[], .maskShift, .maskCommand] {
+            let f = Fixture("A", "com.google.Chrome")
+            f.beforeReplay = { busyReplayReads(for: 150) }
+            tap(f.app, kVK_F16)
+            tap(f.app, kVK_ANSI_X)
+            waitUntil { unavailableReplayReads >= 2 }
+            for down in [true, false] {
+                let arrow = CGEvent(keyboardEventSource: isolated, virtualKey: CGKeyCode(kVK_LeftArrow), keyDown: down)!
+                arrow.flags = flags
+                f.app.feed(arrow)
+            }
+            tap(f.app, kVK_ANSI_J)
+            waitUntil { out.count == 6 }
+            precondition(out.map(\.code) == [kVK_ANSI_X, kVK_ANSI_X, kVK_LeftArrow, kVK_LeftArrow, kVK_ANSI_J, kVK_ANSI_J])
+            precondition(out[2].shifted == flags.contains(.maskShift))
+            precondition(out.allSatisfy { $0.via == "replay" } && !f.inputs.controlHeld)
+        }
+
+        for interruption in ["different field", "click", "tab", "secure", "different app", "deadline"] {
+            let f = Fixture("A", "com.google.Chrome")
+            press(f.app, kVK_ANSI_J, down: true)
+            f.beforeReplay = { busyReplayReads(for: interruption == "deadline" ? 1_200 : 180) }
+            tap(f.app, kVK_F16)
+            press(f.app, kVK_ANSI_J, down: false)
+            tap(f.app, kVK_ANSI_R)
+            waitUntil { unavailableReplayReads >= 2 }
+            switch interruption {
+            case "different field": field = "replacement"
+            case "click": click(f.app)
+            case "tab": tap(f.app, kVK_Tab)
+            case "secure": secureInputEnabled = true
+            case "different app": activeUntil = .now()
+            default: break
+            }
+            waitUntil { out.contains { $0.code == kVK_ANSI_J && !$0.down } }
+            precondition(out.filter { $0.code == kVK_ANSI_J }.map(\.via) == ["pass", "origin"])
+            precondition(!out.contains { $0.code == kVK_ANSI_R })
+            if interruption == "tab" { precondition(out.filter { $0.code == kVK_Tab }.map(\.via) == ["pass", "pass"]) }
+            precondition(!f.inputs.controlHeld)
+        }
     }
 
     @MainActor static func main() {
@@ -342,6 +424,7 @@ enum Probe {
             if change == "busy" { precondition(unavailableReplayReads > 0) }
             if change == "secure" { precondition(out.last?.via == "origin") }
         }
+        testDelayedChromeReplay()
         let secureStart = Fixture("A", "com.google.Chrome")
         secureInputEnabled = true
         tap(secureStart.app, kVK_F16)
@@ -680,6 +763,7 @@ private final class Fixture {
         Probe.activeUntil = nil
         Probe.secureInputEnabled = false
         Probe.afterDelivery = nil
+        Probe.replayUnavailableStatus = .cannotComplete
         Probe.delayFieldRead = false
         Probe.redirectAfterWorkerRead = false
         Probe.unavailableIdentifiedReads = 0

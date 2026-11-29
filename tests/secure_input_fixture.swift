@@ -9,9 +9,11 @@ guard CommandLine.arguments.dropFirst() == ["--arm"] else {
 }
 
 @discardableResult
-func sample(_ phase: String) -> Bool {
+@MainActor func sample(_ phase: String) -> Bool {
     let secure = IsSecureEventInputEnabled()
-    let line = "phase=\(phase) uptime_ns=\(DispatchTime.now().uptimeNanoseconds) secure=\(secure ? 1 : 0)\n"
+    let editorFocused = field.currentEditor().map { window.firstResponder === $0 } ?? false
+    let line = "phase=\(phase) uptime_ns=\(DispatchTime.now().uptimeNanoseconds) secure=\(secure ? 1 : 0)"
+        + " active=\(app.isActive ? 1 : 0) key=\(window.isKeyWindow ? 1 : 0) editor=\(editorFocused ? 1 : 0)\n"
     FileHandle.standardOutput.write(Data(line.utf8))
     return secure
 }
@@ -28,6 +30,7 @@ window.center()
 
 @MainActor func finish(_ status: Int32) {
     window.makeFirstResponder(nil)
+    window.endEditing(for: nil)
     window.orderOut(nil)
     // Give AppKit a run-loop turn to end secure editing before measuring.
     DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(100)) {
@@ -37,6 +40,11 @@ window.center()
 }
 
 @MainActor func confirmSecureFocus(until deadline: DispatchTime) {
+    // Establish editing after activation: a field selected while its window was
+    // inactive can be first responder without owning a native field editor.
+    if app.isActive, window.isKeyWindow, field.currentEditor() == nil {
+        field.selectText(nil)
+    }
     if app.isActive, window.isKeyWindow, let editor = field.currentEditor(),
        window.firstResponder === editor, IsSecureEventInputEnabled() {
         sample("during")
@@ -64,12 +72,11 @@ start.setEventHandler {
         sample("already-secure")
         exit(2)
     }
+    // The unrelated foreground test app does not yield cooperative activation
+    // to this command-line executable. Take focus only on the explicit signal.
+    app.setActivationPolicy(.regular)
+    app.activate(ignoringOtherApps: true)
     window.makeKeyAndOrderFront(nil)
-    if #available(macOS 14, *) {
-        app.activate()
-    } else {
-        app.activate(ignoringOtherApps: true)
-    }
     window.makeFirstResponder(field)
     confirmSecureFocus(until: .now() + .seconds(2))
 }
