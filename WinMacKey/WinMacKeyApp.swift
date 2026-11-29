@@ -16,8 +16,20 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         Task { @MainActor in
+            let legacyReopen: Bool
+            do {
+                legacyReopen = try UpdateInstaller.armLegacyReopenIfNeeded()
+            } catch {
+                LogService.shared.error("Could not arm the legacy update relaunch: \(error.localizedDescription)", category: "Update")
+                onLaunchReadiness?(false)
+                return
+            }
             let acknowledged = UpdateInstaller.acknowledgeLaunch()
             let accepted = acknowledged ? await UpdateInstaller.waitForLaunchAcceptance() : false
+            if accepted && legacyReopen {
+                NSApp.terminate(nil)
+                return
+            }
             onLaunchReadiness?(accepted)
         }
 

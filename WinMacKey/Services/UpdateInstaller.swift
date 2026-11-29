@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Darwin
 
@@ -63,6 +64,7 @@ enum UpdateInstaller {
     static let helperArgument = "--winmackey-install-update"
     static let receiptEnvironment = "WINMACKEY_UPDATE_RECEIPT"
     static let tokenEnvironment = "WINMACKEY_UPDATE_TOKEN"
+    static let launchServicesEnvironment = "WINMACKEY_UPDATE_LAUNCH_SERVICES"
 
     static var isManagedLaunch: Bool {
         let environment = ProcessInfo.processInfo.environment
@@ -74,7 +76,40 @@ enum UpdateInstaller {
         var result = environment
         result.removeValue(forKey: receiptEnvironment)
         result.removeValue(forKey: tokenEnvironment)
+        result.removeValue(forKey: launchServicesEnvironment)
         return result
+    }
+
+    // A released helper launched the accepted PID as its child. Reopen once
+    // through LaunchServices after that PID releases the instance lock.
+    static func armLegacyReopenIfNeeded(app: URL = Bundle.main.bundleURL,
+                                        environment: [String: String] = ProcessInfo.processInfo.environment) throws -> Bool {
+        guard environment[launchServicesEnvironment] != "1",
+              let path = environment[receiptEnvironment], let token = environment[tokenEnvironment],
+              !token.isEmpty, !path.isEmpty else { return false }
+        let accepted = URL(fileURLWithPath: path).deletingLastPathComponent().appendingPathComponent("accepted.json")
+        let reopen = Process()
+        reopen.executableURL = URL(fileURLWithPath: "/bin/sh")
+        reopen.arguments = ["-c", #"""
+        remaining=600
+        while kill -0 "$1" 2>/dev/null; do
+            [ "$remaining" -gt 0 ] || exit 1
+            remaining=$((remaining - 1))
+            /bin/sleep 0.1
+        done
+        # Both receipts must belong to the PID and exchange that just ended.
+        for file in "$3" "$4"; do
+            [ "$(/usr/bin/plutil -extract pid raw -o - "$file" 2>/dev/null)" = "$1" ] || exit 0
+        done
+        ready_token=$(/usr/bin/plutil -extract token raw -o - "$3") || exit 0
+        [ -n "$ready_token" ] && [ "$ready_token" = "$(/usr/bin/plutil -extract token raw -o - "$4")" ] || exit 0
+        /usr/bin/open -g -a "$2" || /usr/bin/open -g -a "$2" || echo "LaunchServices reopen failed" > "${4%/*}/failure.txt"
+        """#, "WinMacKey-update-reopen", String(getpid()), app.path, path, accepted.path]
+        reopen.environment = ordinaryLaunchEnvironment(from: environment)
+        reopen.standardOutput = FileHandle.nullDevice
+        reopen.standardError = FileHandle.nullDevice
+        try reopen.run()
+        return true
     }
 
     struct Request: Codable {
@@ -148,7 +183,8 @@ enum UpdateInstaller {
     /// Called before SingleInstanceGuard and AppState are constructed.
     static func runHelperIfRequested(arguments: [String] = CommandLine.arguments,
                                      installationPath: String = installationPath,
-                                     signingRequirement: String = releaseRequirement) -> Int32? {
+                                     signingRequirement: String = releaseRequirement,
+                                     expectedIdentifier: String = "com.winmackey.app") -> Int32? {
         guard arguments.dropFirst().first == helperArgument else { return nil }
         guard arguments.count == 3 else { return 1 }
         let requestURL = URL(fileURLWithPath: arguments[2]).standardizedFileURL
@@ -165,23 +201,20 @@ enum UpdateInstaller {
                   !FileManager.default.fileExists(atPath: request.backup.path),
                   URL(fileURLWithPath: arguments[0]).standardizedFileURL == helper
             else { throw UpdateInstallFailure.invalidRequest }
-            try validateBundle(request.staged, version: request.expectedVersion, signingRequirement: signingRequirement)
+            try validateBundle(request.staged, version: request.expectedVersion, signingRequirement: signingRequirement, expectedIdentifier: expectedIdentifier)
             try Data(request.token.utf8).write(to: directory.appendingPathComponent("armed"), options: .atomic)
             try waitForParentExit(request.parentPID)
+            guard !hasRunningInstance(at: request.installed) else { throw UpdateInstallFailure.candidateStillRunning }
             let replacement = UpdateReplacement(installed: request.installed, staged: request.staged,
                                                 backup: request.backup,
-                                                validate: { try validateBundle($0, version: request.expectedVersion, signingRequirement: signingRequirement) },
+                                                validate: { try validateBundle($0, version: request.expectedVersion, signingRequirement: signingRequirement, expectedIdentifier: expectedIdentifier) },
                                                 launchAndWait: { try launchAndWait($0, directory: directory, token: request.token) })
             do {
                 try replacement.perform()
             } catch {
                 if case UpdateInstallFailure.candidateStillRunning = error { throw error }
                 if !FileManager.default.fileExists(atPath: request.backup.path) {
-                    // A restored old app receives no readiness environment.
-                    let old = Process()
-                    old.executableURL = try executableURL(in: request.installed)
-                    old.environment = ordinaryLaunchEnvironment()
-                    try? old.run()
+                    _ = try? openApplication(at: request.installed, environment: [:], newInstance: false)
                 }
                 throw error
             }
@@ -238,41 +271,97 @@ enum UpdateInstaller {
         return false
     }
 
+    private final class LaunchReply: @unchecked Sendable {
+        let done = DispatchSemaphore(value: 0)
+        // The completion handler is the only writer. Read after done.wait().
+        var result: Result<NSRunningApplication, Error>?
+    }
+
+    private static func openApplication(at app: URL, environment: [String: String], newInstance: Bool) throws -> NSRunningApplication {
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.activates = false
+        configuration.addsToRecentItems = false
+        configuration.promptsUserIfNeeded = false
+        configuration.createsNewApplicationInstance = newInstance
+        configuration.allowsRunningApplicationSubstitution = false
+        configuration.environment = environment
+        let reply = LaunchReply()
+        NSWorkspace.shared.openApplication(at: app, configuration: configuration) { launched, error in
+            if let launched { reply.result = .success(launched) }
+            else { reply.result = .failure(error ?? UpdateInstallFailure.candidateNotReady) }
+            reply.done.signal()
+        }
+        // A late callback could still start a process. Keep its installed
+        // bundle and the previous backup until its identity is known.
+        let deadline = ProcessInfo.processInfo.systemUptime + 10
+        while reply.done.wait(timeout: .now() + .milliseconds(10)) != .success {
+            guard ProcessInfo.processInfo.systemUptime < deadline else { throw UpdateInstallFailure.candidateStillRunning }
+            if Thread.isMainThread {
+                RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.01))
+            }
+        }
+        guard let result = reply.result else { throw UpdateInstallFailure.candidateStillRunning }
+        let launched = try result.get()
+        let pid = launched.processIdentifier
+        if pid > 1, kill(pid, 0) == -1, errno == ESRCH { throw UpdateInstallFailure.candidateNotReady }
+        guard pid > 1, pid != getpid(),
+              launched.bundleURL?.resolvingSymlinksInPath().path == app.resolvingSymlinksInPath().path else {
+            throw UpdateInstallFailure.candidateStillRunning
+        }
+        return launched
+    }
+
+    private static func hasRunningInstance(at app: URL) -> Bool {
+        // NSWorkspace's app list can lag while this synchronous helper waits.
+        // Check executing paths in the kernel before replacing a live bundle.
+        guard let executable = try? executableURL(in: app),
+              let realPath = realpath(executable.path, nil) else { return true }
+        defer { free(realPath) }
+        let count = proc_listallpids(nil, 0)
+        guard count > 0 else { return true }
+        var pids = [pid_t](repeating: 0, count: Int(count) + 128)
+        let length = proc_listallpids(&pids, Int32(pids.count * MemoryLayout<pid_t>.stride))
+        guard length > 0, Int(length) < pids.count else { return true }
+        var path = [CChar](repeating: 0, count: 4 * Int(MAXPATHLEN))
+        return pids.prefix(Int(length)).contains { pid in
+            pid > 1 && pid != getpid() && proc_pidpath(pid, &path, UInt32(path.count)) > 0 && strcmp(path, realPath) == 0
+        }
+    }
+
     static func launchAndWait(_ app: URL, directory: URL, token: String, timeout: TimeInterval = 20) throws {
-        let child = Process()
-        child.executableURL = try executableURL(in: app)
+        guard !hasRunningInstance(at: app) else { throw UpdateInstallFailure.candidateStillRunning }
         let receipt = directory.appendingPathComponent("ready.json")
-        var environment = ProcessInfo.processInfo.environment
-        environment[receiptEnvironment] = receipt.path
-        environment[tokenEnvironment] = token
-        child.environment = environment
-        child.standardOutput = FileHandle.nullDevice
-        child.standardError = FileHandle.nullDevice
-        try child.run()
+        let child: NSRunningApplication
+        do {
+            child = try openApplication(at: app, environment: [receiptEnvironment: receipt.path,
+                                                               tokenEnvironment: token,
+                                                               launchServicesEnvironment: "1"], newInstance: true)
+        } catch {
+            if hasRunningInstance(at: app) { throw UpdateInstallFailure.candidateStillRunning }
+            throw error
+        }
+        let pid = child.processIdentifier
+        func isAlive() -> Bool { !child.isTerminated && (kill(pid, 0) == 0 || errno == EPERM) }
         let deadline = ProcessInfo.processInfo.systemUptime + timeout
-        while child.isRunning && ProcessInfo.processInfo.systemUptime < deadline {
-            if receiptMatches(receipt, pid: child.processIdentifier, token: token), child.isRunning {
-                let accepted = Receipt(pid: child.processIdentifier, token: token)
+        while isAlive() && ProcessInfo.processInfo.systemUptime < deadline {
+            if receiptMatches(receipt, pid: pid, token: token), isAlive() {
+                let accepted = Receipt(pid: pid, token: token)
                 do {
                     try JSONEncoder().encode(accepted).write(to: directory.appendingPathComponent("accepted.json"), options: .atomic)
-                    // From this point the candidate may own HID state. Never terminate or roll back it.
                     return
-                } catch {
-                    break
-                }
+                } catch { break }
             }
             Thread.sleep(forTimeInterval: 0.05)
         }
-        if child.isRunning { child.terminate() }
+        if isAlive() { _ = child.terminate() }
         var stopDeadline = ProcessInfo.processInfo.systemUptime + 2
-        while child.isRunning && ProcessInfo.processInfo.systemUptime < stopDeadline { Thread.sleep(forTimeInterval: 0.05) }
-        if child.isRunning {
-            kill(child.processIdentifier, SIGKILL)
+        while isAlive() && ProcessInfo.processInfo.systemUptime < stopDeadline { Thread.sleep(forTimeInterval: 0.05) }
+        if isAlive() {
+            _ = child.forceTerminate()
             stopDeadline = ProcessInfo.processInfo.systemUptime + 2
-            while child.isRunning && ProcessInfo.processInfo.systemUptime < stopDeadline { Thread.sleep(forTimeInterval: 0.05) }
+            while isAlive() && ProcessInfo.processInfo.systemUptime < stopDeadline { Thread.sleep(forTimeInterval: 0.05) }
         }
-        guard !child.isRunning else { throw UpdateInstallFailure.candidateStillRunning }
-        child.waitUntilExit()
+        guard !isAlive(), !hasRunningInstance(at: app) else { throw UpdateInstallFailure.candidateStillRunning }
         throw UpdateInstallFailure.candidateNotReady
     }
 
@@ -284,10 +373,11 @@ enum UpdateInstaller {
         return app.appendingPathComponent("Contents/MacOS").appendingPathComponent(name)
     }
 
-    static func validateBundle(_ app: URL, version: String, signingRequirement: String = releaseRequirement) throws {
+    static func validateBundle(_ app: URL, version: String, signingRequirement: String = releaseRequirement,
+                               expectedIdentifier: String = "com.winmackey.app") throws {
         let data = try Data(contentsOf: app.appendingPathComponent("Contents/Info.plist"))
         guard let plist = try PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
-              plist["CFBundleIdentifier"] as? String == "com.winmackey.app",
+              plist["CFBundleIdentifier"] as? String == expectedIdentifier,
               plist["CFBundleShortVersionString"] as? String == version,
               FileManager.default.isExecutableFile(atPath: try executableURL(in: app).path)
         else { throw UpdateInstallFailure.invalidRequest }
