@@ -269,6 +269,9 @@ class AppState: ObservableObject {
         stateManager.localSwitchFieldIsFocused = { [weak self] in
             self?.keyInterceptor.localBufferIsStillFocused()
         }
+        stateManager.verifyBusyAppStoreSearch = { [weak self] cutoff, ready in
+            self?.keyInterceptor.verifyBusyAppStoreSearch(before: cutoff, ready: ready) == true
+        }
         stateManager.prepareEnglishRecovery = { [weak self] in
             self?.keyInterceptor.prepareLocalSourceRecovery() == true
         }

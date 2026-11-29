@@ -790,12 +790,7 @@ class KeyInterceptor: ObservableObject {
         if let bundle {
             // An intervening navigation or source shortcut can own the next
             // input. Do not apply an older request in either native search.
-            guard !bufferedKeyEvents.contains(where: { event in
-                guard event.type == .keyDown else { return false }
-                let code = Int(event.getIntegerValueField(.keyboardEventKeycode))
-                return !event.flags.intersection([.maskCommand, .maskControl, .maskAlternate, .maskSecondaryFn]).isEmpty ||
-                    [kVK_Tab, kVK_Return, kVK_ANSI_KeypadEnter, kVK_Escape].contains(code)
-            }) else { return reject("intervention") }
+            guard !hasRecoveryIntervention(includingTrigger: false) else { return reject("intervention") }
             let prepared = store && preparedAppStoreSearch.map {
                 $0.window == bufferedReplayStartedAt && focus.ownsSameField(as: $0.focus)
             } == true
@@ -828,6 +823,69 @@ class KeyInterceptor: ObservableObject {
             scheduleBufferedReplayFlush(after: 0.070, reason: "local-switch-timeout")
         }
         return true
+    }
+
+    private func hasRecoveryIntervention(includingTrigger: Bool) -> Bool {
+        bufferedKeyEvents.contains { event in
+            guard event.type == .keyDown else { return false }
+            let code = Int(event.getIntegerValueField(.keyboardEventKeycode))
+            return (includingTrigger && code == triggerKeyCode) ||
+                !event.flags.intersection([.maskCommand, .maskControl, .maskAlternate, .maskSecondaryFn]).isEmpty ||
+                [kVK_Tab, kVK_Return, kVK_ANSI_KeypadEnter, kVK_Escape].contains(code)
+        }
+    }
+
+    func verifyBusyAppStoreSearch(before cutoff: UInt64, ready: @escaping (Bool) -> Void) -> Bool {
+        let start = DispatchTime.now().uptimeNanoseconds
+        guard start < cutoff, bufferedReplayWindow == .inputSourceCommit,
+              let focus = localReplayFocus, focus.resolved, focus.isForegroundOwner, focus.sameClickEpoch,
+              !hasRecoveryIntervention(includingTrigger: true) else { return false }
+        let window = bufferedReplayStartedAt
+        scheduleBufferedReplayFlush(after: Double(cutoff - start) / 1_000_000_000 + 0.010, reason: "local-switch-timeout")
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let proven = Self.verifyOriginalSearch(focus, before: cutoff)
+            let readAt = DispatchTime.now().uptimeNanoseconds
+            DispatchQueue.main.async {
+                guard let self, self.bufferedReplayWindow == .inputSourceCommit, self.bufferedReplayStartedAt == window,
+                      let current = self.localReplayFocus, current.ownsSameField(as: focus) else { ready(false); return }
+                let now = DispatchTime.now().uptimeNanoseconds
+                // The same PID can move keyboard focus programmatically after
+                // the worker replies. Re-read the actual element immediately
+                // before committing, without waiting out another slow AX call.
+                let canCheck = proven && now < cutoff && now - readAt < 8_000_000 &&
+                    focus.isForegroundOwner && focus.sameClickEpoch && !self.hasRecoveryIntervention(includingTrigger: true)
+                let same = canCheck && focus.matches(timeout: min(0.002, Float(cutoff - now) / 1_000_000_000),
+                                                      requireIdentifiedField: true) == true &&
+                    DispatchTime.now().uptimeNanoseconds < cutoff && focus.isForegroundOwner && focus.sameClickEpoch &&
+                    !self.hasRecoveryIntervention(includingTrigger: true)
+                if same { self.scheduleBufferedReplayFlush(after: 0.070, reason: "local-switch-timeout") }
+                self.logger.info("App Store recovery after an unavailable field read: verified=\(same) waitMs=\((now - start) / 1_000_000)")
+                ready(same)
+            }
+        }
+        return true
+    }
+
+    private static func verifyOriginalSearch(_ focus: LocalReplayFocus, before cutoff: UInt64) -> Bool {
+        func remaining() -> Float? {
+            let now = DispatchTime.now().uptimeNanoseconds
+            guard now < cutoff else { return nil }
+            return min(0.040, Float(cutoff - now) / 1_000_000_000)
+        }
+        // Read metadata from the original AX object. Only a fresh, positive
+        // equality with the current focused element completes this verification.
+        var isSearch = false
+        while focus.isForegroundOwner && focus.sameClickEpoch, let time = remaining() {
+            if !isSearch {
+                if let reason = focus.searchFieldRejection(in: "com.apple.AppStore", timeout: time) {
+                    if reason != "role-unavailable" && reason != "subrole-unavailable" { return false }
+                } else { isSearch = true }
+            }
+            if isSearch, let time = remaining(),
+               let same = focus.matches(timeout: time, requireIdentifiedField: true) { return same }
+            Thread.sleep(forTimeInterval: 0.003)
+        }
+        return false
     }
 
     func cancelLocalInputBufferIfAppChanged() {

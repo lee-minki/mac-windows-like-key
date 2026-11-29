@@ -14,6 +14,7 @@ class StateManager: ObservableObject {
     var localSwitchFieldIsFocused: (() -> Bool?)?
     var localFocusWaitNanos: (() -> UInt64)?
     var onLocalSwitchUnconfirmed: (() -> Void)?
+    var verifyBusyAppStoreSearch: ((_ cutoff: UInt64, _ ready: @escaping (Bool) -> Void) -> Bool)?
     var prepareEnglishRecovery: (() -> Bool)?
     var prepareSearchRecovery: ((_ bundle: String, _ reserveVerificationWindow: Bool, _ cutoff: UInt64) -> Bool?)?
     
@@ -43,6 +44,7 @@ class StateManager: ObservableObject {
         var appStoreOriginalSince: UInt64?
         var appStoreExclusion: String?
         var checkedAppStoreField = false
+        var awaitingStoreField = false
         let focusDeadline: UInt64?
         let beginAt: UInt64
         let isFocused: () -> Bool
@@ -251,7 +253,7 @@ class StateManager: ObservableObject {
         }
     }
 
-    private func prepareRecovery(_ recovery: SourceRecovery, for request: LocalSwitch, at now: UInt64) -> Bool {
+    private func prepareRecovery(_ recovery: SourceRecovery, for request: LocalSwitch, at now: UInt64) -> Bool? {
         switch recovery {
         case .chrome:
             return prepareEnglishRecovery?() == true
@@ -265,7 +267,7 @@ class StateManager: ObservableObject {
             // A complete chord can leave the newly focused search in its old
             // language. Require repeated positive reads of that exact source.
             guard let since = request.appStoreOriginalSince, now - since >= Self.settleNanos else { return false }
-            return prepareSearchRecovery?(recovery.rawValue, true, (request.musicDwellOriginalDeadline ?? request.deadline) + 15_000_000) == true
+            return prepareSearchRecovery?(recovery.rawValue, true, (request.musicDwellOriginalDeadline ?? request.deadline) + 15_000_000)
         }
     }
 
@@ -298,12 +300,37 @@ class StateManager: ObservableObject {
             }
             return false
         }
+        guard !request.awaitingStoreField else { return reject("worker-timeout") }
         guard let recovery = request.recovery else { return reject(request.appStoreExclusion ?? "ineligible") }
         guard request.acquiredFocus else { return reject("unbound") }
         guard request.shortcut.didPostSpaceDown, request.shortcut.finished else { return reject("incomplete-chord") }
         guard now < cutoff else { return reject("late-before-gate") }
         guard inputSourceManager.currentSourceID() == request.original else { return reject("source-changed") }
-        guard prepareRecovery(recovery, for: request, at: now) else {
+        let verified = prepareRecovery(recovery, for: request, at: now)
+        if recovery == .appStoreSearch, verified == nil, isCurrentVerification(generation), request.isFocused(),
+           let verify = verifyBusyAppStoreSearch {
+            let expires = deadline + 75_000_000
+            guard uptimeNanoseconds() < expires else { return reject("worker-timeout") }
+            localSwitch?.checkedAppStoreField = true
+            localSwitch?.awaitingStoreField = true
+            localSwitch?.deadline = expires
+            let started = verify(expires) { [weak self] ready in
+                guard let self, isCurrentVerification(generation), let current = localSwitch,
+                      current.awaitingStoreField else { return }
+                localSwitch?.awaitingStoreField = false
+                // The ordinary source poll continues throughout the AX read. If
+                // the target appeared, let it settle without another selection.
+                guard current.recovery == .appStoreSearch else { return }
+                let eligible = ready && uptimeNanoseconds() < expires && current.isFocused() &&
+                    inputSourceManager.currentSourceID() == current.original
+                if eligible && selectRecoveryTarget(.appStoreSearch, for: current) { return }
+                logger.info("App Store delayed recovery declined: owner, source or field unavailable")
+                finishLocalSwitch(confirmed: false)
+            }
+            if started { return true }
+            return reject("worker-ineligible")
+        }
+        guard verified == true else {
             if recovery == .appStoreSearch, request.appStoreOriginalSince.map({ now - $0 >= Self.settleNanos }) != true {
                 return reject("original-not-settled")
             }
@@ -311,11 +338,19 @@ class StateManager: ObservableObject {
         }
         guard isCurrentVerification(generation), request.isFocused() else { return reject("owner-changed") }
         guard recovery == .chrome || uptimeNanoseconds() < cutoff else { return reject("late-after-gate") }
+        return selectRecoveryTarget(recovery, for: request)
+    }
+
+    private func selectRecoveryTarget(_ recovery: SourceRecovery, for request: LocalSwitch) -> Bool {
         localSwitch?.recovery = nil
         localSwitch?.deadline = uptimeNanoseconds() + 55_000_000
         localSwitch?.targetSince = nil
         guard inputSourceManager.selectConfiguredSource(request.target, ifCurrent: request.original) else {
-            return reject(inputSourceManager.exactSelectionFailure ?? "write-rejected")
+            if recovery == .appStoreSearch {
+                let reason = inputSourceManager.exactSelectionFailure ?? "write-rejected"
+                logger.info("App Store recovery declined: reason=\(reason, privacy: .public)")
+            }
+            return false
         }
         switch recovery {
         case .appStoreSearch:

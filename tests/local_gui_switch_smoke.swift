@@ -455,6 +455,32 @@ private enum LocalGUISwitchSmoke {
             }
         }
 
+        for start in [abc, korean] {
+            let target = start == abc ? korean : abc
+            for scenario in ["ready", "different", "timeout", "source-change", "foreground", "declined"] {
+                let t = Trial(start)
+                t.state.prepareSearchRecovery = { _, _, _ in nil }
+                var response: ((Bool) -> Void)?
+                var jobs = 0
+                t.state.verifyBusyAppStoreSearch = { deadline, ready in
+                    precondition(deadline == ns(225))
+                    jobs += 1; response = ready
+                    return scenario != "declined"
+                }
+                t.clock.onTick = { ms in
+                    if scenario == "source-change", ms == 172 { t.inputs.selected = target }
+                    if scenario == "source-change", ms == 176 { t.inputs.selected = start }
+                    if scenario == "foreground", ms == 172 { t.focused = false }
+                    if ms == 196, scenario != "timeout" { response?(scenario != "different") }
+                }
+                t.inputs.recover = { t.inputs.selected = target; return true }
+                t.press(store)
+                await t.finish()
+                response?(true) // A late worker cannot revive this request.
+                precondition(jobs == 1 && t.inputs.recoveryCalls == (scenario == "ready" ? 1 : 0) &&
+                             t.completedAt.count == (scenario == "ready" ? 1 : 0) && t.phases == completeChord)
+            }
+        }
         let otherField = Trial(abc)
         otherField.state.prepareSearchRecovery = { _, _, _ in false }
         let lostOwner = Trial(abc)

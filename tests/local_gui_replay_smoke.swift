@@ -55,13 +55,18 @@ enum Probe {
             return copy
         }
         func matches(timeout: Float = 0.008, requireIdentifiedField: Bool = false) -> Bool? {
-            if requireIdentifiedField, unavailableIdentifiedReads > 0 {
+            if requireIdentifiedField, readLock.withLock({
+                guard unavailableIdentifiedReads > 0 else { return false }
                 unavailableIdentifiedReads -= 1
-                return nil
-            }
+                return true
+            }) { return nil }
             if replayReadBusy() { return nil }
             if delayFieldRead && timeout < 0.08 { return nil }
-            return appActive && original == currentField && (!requiresClickFocus || sameClickEpoch)
+            let same = appActive && original == currentField && (!requiresClickFocus || sameClickEpoch)
+            if same && requireIdentifiedField && !Thread.isMainThread && redirectAfterWorkerRead {
+                DispatchQueue.main.async { Probe.field = "different field" }
+            }
+            return same
         }
     }
     struct Observed {
@@ -78,6 +83,7 @@ enum Probe {
     static var canIdentify = true
     static var activeUntil: DispatchTime?
     static var appActive: Bool { activeUntil.map { DispatchTime.now() < $0 } ?? true }
+    static var redirectAfterWorkerRead = false
     static var delayFieldRead = false
     static var unavailableIdentifiedReads = 0
     private static let readLock = NSLock()
@@ -256,7 +262,7 @@ enum Probe {
                              out.allSatisfy { $0.language == expected } && f.completed == (editor == "search" ? 1 : 0))
             }
         }
-        for unavailable in [1, 2] {
+        for unavailable in [1, 2, 1_000] {
             let f = Fixture("A", "com.apple.AppStore")
             field = "search"
             f.beforeSearchRecovery = { reserveWindow in
@@ -266,10 +272,41 @@ enum Probe {
             tap(f.app, kVK_F16)
             tap(f.app, kVK_ANSI_R)
             waitUntil { out.count == 2 && !f.state.hasPendingInputSourceVerification }
-            let expected = unavailable == 1 ? "K" : "A"
-            precondition(unavailableIdentifiedReads == 0 && out.allSatisfy { $0.language == expected } &&
-                         f.completed == (unavailable == 1 ? 1 : 0) && f.inputs.requests == 1)
+            let recovered = unavailable < 1_000
+            precondition(out.allSatisfy { $0.language == (recovered ? "K" : "A") } &&
+                         f.completed == (recovered ? 1 : 0) && f.inputs.requests == 1)
         }
+        let redirected = Fixture("K", "com.apple.AppStore")
+        field = "search"
+        redirected.inputs.ignoreChord = true
+        redirected.beforeSearchRecovery = { reserve in
+            if !reserve { unavailableIdentifiedReads = 2; redirectAfterWorkerRead = true }
+        }
+        press(redirected.app, kVK_ANSI_J, down: true)
+        tap(redirected.app, kVK_F16)
+        tap(redirected.app, kVK_ANSI_R)
+        press(redirected.app, kVK_ANSI_J, down: false)
+        waitUntil { out.count >= 2 && !redirected.state.hasPendingInputSourceVerification }
+        precondition(field == "different field" && redirected.inputs.exactABCWrites == 0 && redirected.completed == 0)
+        precondition(out.map(\.code) == [kVK_ANSI_J, kVK_ANSI_J] && out.map(\.down) == [true,false] &&
+                     out.map(\.via) == ["pass", "origin"])
+
+        let superseded = Fixture("K", "com.apple.AppStore")
+        field = "search"
+        superseded.inputs.ignoreChord = true
+        superseded.beforeSearchRecovery = { reserve in if !reserve { unavailableIdentifiedReads = 2 } }
+        var enteredWorker = false
+        superseded.didStartBusyRecovery = {
+            enteredWorker = true
+            superseded.inputs.ignoreChord = false
+            tap(superseded.app, kVK_F16)
+            tap(superseded.app, kVK_ANSI_R)
+        }
+        tap(superseded.app, kVK_F16)
+        tap(superseded.app, kVK_ANSI_J)
+        waitUntil { enteredWorker && out.count == 4 && !superseded.state.hasPendingInputSourceVerification }
+        precondition(superseded.inputs.exactABCWrites == 0 && superseded.inputs.requests == 2 && superseded.completed == 1)
+        precondition(out.map(\.language) == ["K", "K", "A", "A"])
         let overrides: [(Int, CGEventFlags)] = [(kVK_Space, .maskControl), (kVK_ANSI_L, .maskCommand), (kVK_Tab, [])]
         for (start, bundle) in [("A", "com.apple.AppStore"), ("K", "com.apple.Music")] {
             for (code, flags) in overrides {
@@ -590,6 +627,7 @@ private final class Fixture {
     var completed = 0
     var beforeBind: (() -> Void)?
     var beforeReplay: (() -> Void)?
+    var didStartBusyRecovery: (() -> Void)?
     var beforeSearchRecovery: ((Bool) -> Void)?
 
     init(_ start: String, _ bundle: String) {
@@ -601,6 +639,7 @@ private final class Fixture {
         Probe.transition = nil
         Probe.activeUntil = nil
         Probe.delayFieldRead = false
+        Probe.redirectAfterWorkerRead = false
         Probe.unavailableIdentifiedReads = 0
         Probe.busyReplayReads(for: 0)
         Probe.canIdentify = true
@@ -618,6 +657,11 @@ private final class Fixture {
         state.prepareSearchRecovery = { [weak self] bundle, reserveWindow, cutoff in
             self?.beforeSearchRecovery?(reserveWindow)
             return self?.app.prepareLocalSourceRecovery(searchIn: bundle, reserveVerificationWindow: reserveWindow, before: cutoff)
+        }
+        state.verifyBusyAppStoreSearch = { [weak self] cutoff, ready in
+            guard let self, app.verifyBusyAppStoreSearch(before: cutoff, ready: ready) else { return false }
+            didStartBusyRecovery?()
+            return true
         }
         state.prepareEnglishRecovery = { [weak self] in self?.app.prepareLocalSourceRecovery() == true }
         app.localShortcutHoldsControl = { [weak self] in self?.state.localShortcutHoldsControl == true }
