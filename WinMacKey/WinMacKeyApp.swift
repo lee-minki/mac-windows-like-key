@@ -267,6 +267,9 @@ class AppState: ObservableObject {
         stateManager.localSwitchFieldIsFocused = { [weak self] in
             self?.keyInterceptor.localBufferIsStillFocused()
         }
+        stateManager.prepareEnglishRecovery = { [weak self] in
+            self?.keyInterceptor.prepareLocalEnglishRecovery() == true
+        }
         stateManager.onLocalSwitchUnconfirmed = { [weak self] in
             self?.keyInterceptor.endUnconfirmedInputSourceCommitWindow()
         }

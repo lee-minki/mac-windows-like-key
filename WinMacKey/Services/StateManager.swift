@@ -13,6 +13,7 @@ class StateManager: ObservableObject {
     var onLocalSwitchStarted: (() -> Bool)?
     var localSwitchFieldIsFocused: (() -> Bool?)?
     var onLocalSwitchUnconfirmed: (() -> Void)?
+    var prepareEnglishRecovery: (() -> Bool)?
     
     /// 현재 입력 소스 표시 이름 (UI 바인딩용)
     @Published var currentSourceName: String = ""
@@ -28,7 +29,8 @@ class StateManager: ObservableObject {
     private struct LocalSwitch {
         let target: String
         let original: String
-        let deadline: UInt64
+        var deadline: UInt64
+        var allowsEnglishRecovery: Bool
         let focusDeadline: UInt64?
         let beginAt: UInt64
         let isFocused: () -> Bool
@@ -132,7 +134,9 @@ class StateManager: ObservableObject {
             let source = inputSourceManager.currentSourceID()
             if source == inputSourceManager.source1ID || source == inputSourceManager.source2ID {
                 let target = source == inputSourceManager.source1ID ? inputSourceManager.source2ID : inputSourceManager.source1ID
-                beginLocalSwitch(from: source, to: target, selectNotBefore: selectNotBefore, isFocused: isRequestFocused)
+                let recoverEnglish = app == "com.google.Chrome" && target == "com.apple.keylayout.ABC"
+                beginLocalSwitch(from: source, to: target, selectNotBefore: selectNotBefore,
+                                 recoverEnglish: recoverEnglish, isFocused: isRequestFocused)
                 return
             }
         }
@@ -196,7 +200,7 @@ class StateManager: ObservableObject {
     }
 
     private func beginLocalSwitch(from source: String, to target: String, selectNotBefore: UInt64,
-                                  isFocused: @escaping () -> Bool) {
+                                  recoverEnglish: Bool, isFocused: @escaping () -> Bool) {
         guard isFocused(), let shortcut = inputSourceManager.makeLocalInputShortcut() else {
             finishLocalSwitch(confirmed: false)
             return
@@ -218,6 +222,7 @@ class StateManager: ObservableObject {
         let focusDeadline = cold ? now + Self.initialFocusBudgetNanos : nil
         localSwitch = LocalSwitch(target: target, original: source,
                                   deadline: (focusDeadline ?? now) + Self.localTimeoutNanos,
+                                  allowsEnglishRecovery: recoverEnglish,
                                   focusDeadline: focusDeadline,
                                   beginAt: min(selectNotBefore, now + 25_000_000),
                                   isFocused: isFocused, shortcut: shortcut)
@@ -241,7 +246,23 @@ class StateManager: ObservableObject {
         }
         let now = uptimeNanoseconds()
         guard now < request.deadline else {
-            finishLocalSwitch(confirmed: false)
+            // This chord has finished and the source is still Korean. Asking
+            // for ABC explicitly cannot toggle an already-correct source back.
+            // Only extend the buffer after its original editor is verified.
+            if request.allowsEnglishRecovery, request.acquiredFocus,
+               request.shortcut.didPostSpaceDown, request.shortcut.finished,
+               now - request.deadline < 15_000_000,
+               inputSourceManager.currentSourceID() == request.original,
+               prepareEnglishRecovery?() == true, isCurrentVerification(generation), request.isFocused() {
+                localSwitch?.allowsEnglishRecovery = false
+                localSwitch?.deadline = uptimeNanoseconds() + 55_000_000
+                localSwitch?.targetSince = nil
+                if inputSourceManager.selectABCIfKoreanIsCurrent() {
+                    logger.info("Chrome Korean-to-ABC shortcut timed out; requested its exact ABC target once")
+                    return
+                }
+            }
+            if isCurrentVerification(generation) { finishLocalSwitch(confirmed: false) }
             return
         }
         guard now >= request.beginAt else { return }

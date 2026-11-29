@@ -138,6 +138,7 @@ class KeyInterceptor: ObservableObject {
         var requiresClickFocus: Bool { click != nil }
         var sameClickEpoch: Bool { click?.isCurrent ?? (Self.clickCount == initialClickCount) }
         var resolved: Bool { element != nil }
+        var isForegroundOwner: Bool { NSWorkspace.shared.frontmostApplication?.processIdentifier == application.processIdentifier }
         let initialClickCount: UInt64
 
         static var clickCount: UInt64 {
@@ -292,6 +293,13 @@ class KeyInterceptor: ObservableObject {
             return result
         }
     }
+    // A physical key held across an AX lookup still belongs to the app that
+    // received its down. Keep its repeats and matching up with the same PID.
+    private struct DelayedKey {
+        let focus: LocalReplayFocus
+        let release: CGEvent?
+    }
+    private var delayedKeys: [Int64: DelayedKey] = [:]
     private var initialFocusRead: InitialFocusRead?
     private var pendingFocusRead = false
     private var localReplayFocus: LocalReplayFocus?
@@ -614,6 +622,10 @@ class KeyInterceptor: ObservableObject {
         eventTap = nil
         runLoopSource = nil
         isRunning = false
+        for owner in delayedKeys.values {
+            if let release = owner.release { postToOrigin(release, owner.focus) }
+        }
+        delayedKeys.removeAll()
         cancelPendingBufferedReplay(dropBufferedEvents: true)
 
         if clearHIDMappings {
@@ -708,6 +720,14 @@ class KeyInterceptor: ObservableObject {
             return focus.matches()
         }
         return focus.sameClickEpoch || focus.matches() == true
+    }
+
+    func prepareLocalEnglishRecovery() -> Bool {
+        guard bufferedReplayWindow == .inputSourceCommit, let focus = localReplayFocus,
+              focus.resolved, focus.sameClickEpoch, focus.matches() == true,
+              focus.application.isActive, focus.sameClickEpoch else { return false }
+        scheduleBufferedReplayFlush(after: 0.070, reason: "local-switch-timeout")
+        return true
     }
 
     func cancelLocalInputBufferIfAppChanged() {
@@ -880,13 +900,14 @@ class KeyInterceptor: ObservableObject {
 
         logEvent(finalEvent, startTime: startTime, originalKey: keyCode, mappedKey: mappedKeyCode)
 
+        if finishDelayedKey(finalEvent, physicalCode: keyCode) { return nil }
         cancelLocalInputBufferIfAppChanged()
         if shouldBufferMappedEvent(finalEvent, mappedKeyCode: mappedKeyCode),
            let focus = localReplayFocus, !focus.resolved {
-            // Anchor identity before withholding the very first real key. If
-            // the app still cannot identify its field, let the physical input
-            // through in order. No synthetic modifier was pressed while cold.
-            if let resolved = initialFocusRead?.resolved(within: .milliseconds(80)),
+            // If the click already changed before this physical event arrived,
+            // it belongs to the current target and can continue immediately.
+            let sameClickOnArrival = focus.sameClickEpoch
+            if sameClickOnArrival, let resolved = initialFocusRead?.resolved(within: .milliseconds(80)),
                resolved.application.isActive, focus.sameClickEpoch {
                 localReplayFocus = resolved
                 initialFocusRead = nil
@@ -898,6 +919,20 @@ class KeyInterceptor: ObservableObject {
                 logger.warning("Local switch cancelled before buffering first physical key: \(reason, privacy: .public)")
                 onLocalSwitchBufferTimeout?()
                 flushBufferedKeyEvents(reason: "local-focus-unavailable", verifiedFocus: false)
+                if sameClickOnArrival, finalEvent.type == .keyDown || finalEvent.type == .keyUp {
+                    // Returning this delayed event to the global queue can type
+                    // it into a new foreground app, even when AppKit is still
+                    // reporting the old one. Address its origin explicitly.
+                    let deliver = finalEvent.type == .keyUp || (focus.isForegroundOwner && focus.sameClickEpoch)
+                    if finalEvent.type == .keyDown {
+                        let release = deliver ? finalEvent.copy() : nil
+                        release?.type = .keyUp
+                        release?.setIntegerValueField(.keyboardEventAutorepeat, value: 0)
+                        delayedKeys[keyCode] = DelayedKey(focus: focus, release: release)
+                    }
+                    if deliver { postToOrigin(finalEvent, focus) }
+                    return nil
+                }
             }
         }
         if shouldBufferMappedEvent(finalEvent, mappedKeyCode: mappedKeyCode) {
@@ -1146,6 +1181,32 @@ class KeyInterceptor: ObservableObject {
         logger.info("Replayed \(events.count) buffered key events (\(activeWindow.rawValue), \(reason))")
     }
 
+    private func finishDelayedKey(_ event: CGEvent, physicalCode: Int64) -> Bool {
+        guard let owner = delayedKeys[physicalCode] else { return false }
+        if event.type == .keyDown, event.getIntegerValueField(.keyboardEventAutorepeat) != 0 {
+            if owner.release != nil && owner.focus.isForegroundOwner {
+                postToOrigin(event, owner.focus)
+            }
+            return true
+        }
+        guard event.type == .keyDown || event.type == .keyUp else { return false }
+        delayedKeys.removeValue(forKey: physicalCode)
+        if let release = owner.release {
+            postToOrigin(event.type == .keyUp ? event : release, owner.focus)
+        }
+        return event.type == .keyUp
+    }
+
+    private func postToOrigin(_ event: CGEvent, _ focus: LocalReplayFocus) {
+        guard !focus.application.isTerminated else { return }
+        event.setIntegerValueField(.eventSourceUserData, value: Self.syntheticEventMarker)
+        #if WINMACKEY_LOCAL_GUI_REPLAY_TEST
+        Probe.record(event, via: "origin")
+        #else
+        event.postToPid(focus.application.processIdentifier)
+        #endif
+    }
+
     // Discard text aimed at a field which is no longer focused. An up whose
     // down passed before we began buffering still belongs to the original app.
     private func releaseOnlyPreviouslyDeliveredKeys(_ events: ArraySlice<CGEvent>, in focus: LocalReplayFocus) {
@@ -1156,12 +1217,7 @@ class KeyInterceptor: ObservableObject {
             if event.type == .keyDown && event.getIntegerValueField(.keyboardEventAutorepeat) == 0 {
                 withheld.insert(code)
             } else if event.type == .keyUp, withheld.remove(code) == nil {
-                event.setIntegerValueField(.eventSourceUserData, value: Self.syntheticEventMarker)
-                #if WINMACKEY_LOCAL_GUI_REPLAY_TEST
-                Probe.record(event, via: "origin")
-                #else
-                event.postToPid(focus.application.processIdentifier)
-                #endif
+                postToOrigin(event, focus)
             }
         }
         logger.info("Local input buffer ended after its focused field changed")

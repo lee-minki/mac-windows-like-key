@@ -23,6 +23,7 @@ final class LocalInputShortcut {
     private let post: (Edge) -> Void
     private var next: Edge? = .controlDown
     private var due: UInt64 = 0
+    private(set) var didPostSpaceDown = false
 
     init(post: @escaping (Edge) -> Void) { self.post = post }
     var finished: Bool { next == nil }
@@ -33,7 +34,9 @@ final class LocalInputShortcut {
         guard let edge = next, now >= due else { return }
         switch edge {
         case .controlDown: next = .spaceDown; due = now + 24_000_000
-        case .spaceDown: next = .spaceUp; due = now + 23_000_000
+        case .spaceDown:
+            didPostSpaceDown = true
+            next = .spaceUp; due = now + 23_000_000
         case .spaceUp: next = .controlUp; due = now + 16_000_000
         case .controlUp: next = nil
         }
@@ -212,6 +215,16 @@ class InputSourceManager {
             event.timestamp = DispatchTime.now().uptimeNanoseconds
             self.post(event: event)
         }
+    }
+
+    // A timed-out Chrome shortcut may have left the Korean IME attached.
+    // Recheck at the write, since a user or another client can change sources.
+    func selectABCIfKoreanIsCurrent() -> Bool {
+        let query = [kTISPropertyInputSourceID as String: "com.apple.keylayout.ABC"]
+        guard let sources = TISCreateInputSourceList(query as CFDictionary, false)?.takeRetainedValue() as? [TISInputSource],
+              sources.count == 1, let abc = sources.first,
+              currentSourceID() == "com.apple.inputmethod.Korean.2SetKorean" else { return false }
+        return TISSelectInputSource(abc) == noErr
     }
 
     @discardableResult

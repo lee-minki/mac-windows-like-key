@@ -5,13 +5,14 @@ import Carbon.HIToolbox
 @main
 enum Probe {
     struct Origin {
-        var isActive: Bool { appActive }
+        var isActive: Bool { Probe.appActive }
         var isTerminated: Bool { false }
         var processIdentifier: pid_t { 4242 }
     }
     struct Focus {
         private var original: String?
         var resolved: Bool { original != nil }
+        var isForegroundOwner: Bool { Probe.appActive }
         let application = Origin()
         static var clickCount: UInt64 { Probe.clicks }
         let initialClickCount = Self.clickCount
@@ -62,7 +63,8 @@ enum Probe {
     static var clicks: UInt64 = 0
     static var coldDelayMs = 0
     static var canIdentify = true
-    static var appActive = true
+    static var activeUntil: DispatchTime?
+    static var appActive: Bool { activeUntil.map { DispatchTime.now() < $0 } ?? true }
     static var delayFieldRead = false
     static var field = "original"
     static var bundle = ""
@@ -182,6 +184,18 @@ enum Probe {
         precondition(out.allSatisfy { $0.language == "K" })
         precondition(out.map(\.down) == Array(repeating: [true, false], count: 6).flatMap { $0 })
 
+        let repaired = Fixture("K", "com.google.Chrome")
+        repaired.inputs.rollBackNextEnglish = true
+        tap(repaired.app, kVK_F16)
+        tap(repaired.app, kVK_ANSI_W)
+        tap(repaired.app, kVK_F16)
+        tap(repaired.app, kVK_ANSI_R)
+        waitUntil { out.count == 4 }
+        precondition(out.map(\.code) == [kVK_ANSI_W,kVK_ANSI_W,kVK_ANSI_R,kVK_ANSI_R] &&
+                     out.map(\.language) == ["A","A","K","K"] && out.allSatisfy { $0.via == "replay" } &&
+                     repaired.inputs.exactABCWrites == 1 && repaired.inputs.toggles == 2 && repaired.completed == 2,
+                     "a repaired English switch must deliver its buffered letters before the next F16")
+
         let slow = Fixture("A", "com.apple.AppStore")
         delayFieldRead = true
         tap(slow.app, kVK_F16)
@@ -217,7 +231,7 @@ enum Probe {
         click(outside.app)
         tap(outside.app, kVK_F16)
         tap(outside.app, kVK_ANSI_A)
-        precondition(outside.inputs.toggles == 0 && out.map(\.via) == ["pass", "pass"])
+        precondition(outside.inputs.toggles == 0 && out.map(\.via) == ["origin", "origin"])
         let otherField = Fixture("K", "com.apple.AppStore")
         field = "outline"
         clickHit = "search"
@@ -225,7 +239,7 @@ enum Probe {
         click(otherField.app)
         tap(otherField.app, kVK_F16)
         tap(otherField.app, kVK_ANSI_A)
-        precondition(otherField.inputs.toggles == 0 && out.map(\.via) == ["pass", "pass"])
+        precondition(otherField.inputs.toggles == 0 && out.map(\.via) == ["origin", "origin"])
         let otherClick = Fixture("K", "com.apple.AppStore")
         field = "outline"
         clickHit = "search"
@@ -247,8 +261,18 @@ enum Probe {
         canIdentify = false
         tap(unavailable.app, kVK_F16)
         tap(unavailable.app, kVK_ANSI_R)
-        precondition(out.map(\.via) == ["pass", "pass"] && unavailable.inputs.toggles == 0 &&
+        precondition(out.map(\.via) == ["origin", "origin"] && unavailable.inputs.toggles == 0 &&
                      unavailable.inputs.legacy == 0)
+        let departure = Fixture("K", "com.apple.AppStore")
+        coldDelayMs = 60
+        tap(departure.app, kVK_F16)
+        activeUntil = .now() + .milliseconds(12)
+        press(departure.app, kVK_ANSI_R, down: true)
+        press(departure.app, kVK_ANSI_R, down: false)
+        precondition(out.isEmpty && departure.inputs.toggles == 0,
+                     "a key caught before another app became active cannot follow focus during the AX wait")
+        tap(departure.app, kVK_ANSI_R)
+        precondition(out.map(\.via) == ["pass", "pass"], "the next fresh press belongs to the new foreground")
         let queuedDrift = Fixture("K", "com.google.Chrome")
         tap(queuedDrift.app, kVK_F16)
         tap(queuedDrift.app, kVK_ANSI_J)
@@ -272,6 +296,8 @@ enum Probe {
 }
 
 private final class Inputs: InputSourceManager {
+    var rollBackNextEnglish = false
+    var exactABCWrites = 0
     var requests = 0
     var toggles = 0
     var legacy = 0
@@ -288,7 +314,17 @@ private final class Inputs: InputSourceManager {
         requests += 1
         return LocalInputShortcut { edge in
             if case .spaceDown = edge { self.toggles += 1; Probe.language = Probe.language == "A" ? "K" : "A" }
+            if case .controlUp = edge, self.rollBackNextEnglish {
+                self.rollBackNextEnglish = false
+                Probe.language = "K"
+            }
         }
+    }
+    override func selectABCIfKoreanIsCurrent() -> Bool {
+        guard Probe.language == "K" else { return false }
+        exactABCWrites += 1
+        Probe.language = "A"
+        return true
     }
     override func toggleDirectly() -> Bool { fatalError("unexpected TIS selection") }
     override func emitVDIRelayKey() { fatalError("unexpected VDI relay") }
@@ -309,7 +345,7 @@ private final class Fixture {
         Probe.bundle = bundle
         Probe.clickHit = nil
         Probe.transition = nil
-        Probe.appActive = true
+        Probe.activeUntil = nil
         Probe.delayFieldRead = false
         Probe.canIdentify = true
         Probe.clicks = 0
@@ -322,6 +358,7 @@ private final class Fixture {
             return self?.app.bindLocalInputBuffer(to: .current) == true
         }
         state.localSwitchFieldIsFocused = { [weak self] in self?.app.localBufferIsStillFocused() }
+        state.prepareEnglishRecovery = { [weak self] in self?.app.prepareLocalEnglishRecovery() == true }
         app.onLocalSwitchBufferTimeout = { [weak self] in self?.state.cancelPendingInputSourceVerification() }
         app.onInputSourceToggle = { [unowned self] in
             app.beginInputSourceCommitWindow()

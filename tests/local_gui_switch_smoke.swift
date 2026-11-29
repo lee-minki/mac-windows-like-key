@@ -27,6 +27,8 @@ private func ns(_ ms: Int) -> UInt64 { UInt64(ms) * 1_000_000 }
 private final class Inputs: InputSourceManager {
     var selected: String
     var canCreateShortcut = true
+    var recover: (() -> Bool)?
+    private(set) var recoveryCalls = 0
     var issued: ((String) -> Void)?
     private(set) var localRequests = 0
     private(set) var legacyShortcuts = 0
@@ -48,6 +50,10 @@ private final class Inputs: InputSourceManager {
         return LocalInputShortcut { [weak self] edge in self?.issued?(phaseName(edge)) }
     }
     override func toggleViaKeyboardShortcut() { legacyShortcuts += 1 }
+    override func selectABCIfKoreanIsCurrent() -> Bool {
+        recoveryCalls += 1
+        return recover?() ?? false
+    }
     override func toggleDirectly() -> Bool { fatalError("Unexpected TIS write") }
     override func emitVDIRelayKey() { relays += 1 }
 }
@@ -81,6 +87,7 @@ private final class Trial {
         inputs = Inputs(start: start, pair: pair)
         state = StateManager(inputSourceManager: inputs, uptimeNanoseconds: { [clock] in ns(clock.elapsedMs) },
                              waitForNextPoll: { [clock] in await clock.wait() })
+        state.localSwitchFieldIsFocused = { true }
         inputs.issued = { [weak self] phase in
             guard let self else { return }
             phases.append(phase)
@@ -121,6 +128,7 @@ private enum LocalGUISwitchSmoke {
         chordSpacingAndCleanup()
         await bothDirections()
         await staleSourceAndRollback()
+        await exactEnglishRecovery()
         await interruption()
         otherRoutes()
         print("local_gui_switch_smoke: PASS (native chord timing, modifier cleanup, target verification, scope)")
@@ -216,6 +224,51 @@ private enum LocalGUISwitchSmoke {
         await rejected.finish()
         precondition(rejected.phases.isEmpty && rejected.inputs.legacyShortcuts == 0 &&
                      rejected.completedAt.isEmpty && rejected.unconfirmed == 1)
+    }
+
+    private static func exactEnglishRecovery() async {
+        for bounced in [false, true] {
+            let t = Trial(korean)
+            t.state.prepareEnglishRecovery = { true }
+            t.onPhase = { phase in
+                if bounced && phase == "Space↓" { t.inputs.selected = abc }
+                if phase == "Control↑" { t.inputs.selected = korean }
+            }
+            t.inputs.recover = {
+                precondition(t.phases == completeChord && t.inputs.selected == korean && t.clock.elapsedMs >= 150)
+                t.inputs.selected = abc
+                return true
+            }
+            t.press(chrome)
+            await t.finish()
+            precondition(t.inputs.recoveryCalls == 1 && t.phases == completeChord && t.completedAt.count == 1 && (185...188).contains(t.completedAt[0]), "bounce=\(bounced) repairs=\(t.inputs.recoveryCalls) completed=\(t.completedAt) phases=\(t.phases)")
+        }
+
+        for (app, start, ownsField) in [(store, korean, true), (chrome, abc, true), (chrome, korean, false)] {
+            let t = Trial(start)
+            t.state.prepareEnglishRecovery = { ownsField }
+            t.press(app)
+            await t.finish()
+            precondition(t.inputs.recoveryCalls == 0 && t.unconfirmed == 1 && t.phases == completeChord)
+        }
+        let stillFailed = Trial(korean)
+        stillFailed.state.prepareEnglishRecovery = { true }
+        stillFailed.inputs.recover = { true } // macOS accepts the call but keeps the old source.
+        stillFailed.press(chrome)
+        await stillFailed.finish()
+        precondition(stillFailed.inputs.recoveryCalls == 1 && stillFailed.clock.elapsedMs >= 205 &&
+                     stillFailed.unconfirmed == 1 && stillFailed.phases == completeChord)
+        let external = Trial(korean)
+        external.state.prepareEnglishRecovery = { true }
+        external.clock.onTick = { ms in if ms == 130 { external.inputs.selected = french } }
+        external.press(chrome)
+        await external.finish()
+        precondition(external.inputs.recoveryCalls == 0 && external.inputs.selected == french)
+        let veto = Trial(korean)
+        veto.state.prepareEnglishRecovery = { veto.focused = false; return true }
+        veto.press(chrome)
+        await veto.finish()
+        precondition(veto.inputs.recoveryCalls == 0)
     }
 
     private static func interruption() async {
