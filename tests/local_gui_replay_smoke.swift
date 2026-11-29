@@ -53,7 +53,9 @@ enum Probe {
     }
     struct Observed {
         let code: Int
-        let down: Bool
+        let type: CGEventType
+        let shifted: Bool
+        var down: Bool { type == .keyDown }
         let language: String
         let via: String
     }
@@ -76,7 +78,8 @@ enum Probe {
 
     static func record(_ event: CGEvent, via: String) {
         out.append(Observed(code: Int(event.getIntegerValueField(.keyboardEventKeycode)),
-                            down: event.type == .keyDown, language: language, via: via))
+                            type: event.type, shifted: event.flags.contains(.maskShift),
+                            language: language, via: via))
     }
 
     static func press(_ app: KeyInterceptor, _ code: Int, down: Bool) {
@@ -124,6 +127,42 @@ enum Probe {
                 precondition(f.inputs.requests == 2 && f.inputs.legacy == 0 && f.completed == 2)
             }
         }
+
+        // The final Korean D is still down at the switch. Shift overlaps the
+        // first English letter, then a second F16 overlaps the last letter.
+        let rollover = Fixture("K", "com.google.Chrome")
+        let strokes: [(Int, CGEventType, Bool)] = [
+            (kVK_ANSI_D, .keyDown, false),
+            (kVK_F16, .keyDown, false),
+            (kVK_Shift, .flagsChanged, true),
+            (kVK_ANSI_A, .keyDown, true),
+            (kVK_F16, .keyUp, true),
+            (kVK_ANSI_D, .keyUp, true),
+            (kVK_Shift, .flagsChanged, false),
+            (kVK_ANSI_B, .keyDown, false),
+            (kVK_ANSI_A, .keyUp, false),
+            (kVK_F16, .keyDown, false),
+            (kVK_ANSI_R, .keyDown, false),
+            (kVK_ANSI_B, .keyUp, false),
+            (kVK_ANSI_K, .keyDown, false),
+            (kVK_F16, .keyUp, false),
+            (kVK_ANSI_R, .keyUp, false),
+            (kVK_ANSI_K, .keyUp, false)
+        ]
+        for (code, type, shifted) in strokes {
+            let event = CGEvent(keyboardEventSource: isolated, virtualKey: CGKeyCode(code), keyDown: type != .keyUp)!
+            event.type = type
+            event.flags = shifted ? .maskShift : []
+            rollover.app.feed(event)
+        }
+        let delivered = strokes.filter { $0.0 != kVK_F16 }
+        waitUntil { out.count == delivered.count }
+        for (actual, expected) in zip(out, delivered) {
+            precondition(actual.code == expected.0 && actual.type == expected.1 && actual.shifted == expected.2,
+                         "overlapping Shift, F16 and printable keys must retain their order and original flags")
+        }
+        precondition(out.filter(\.down).map(\.language) == ["K", "A", "A", "K", "K"])
+        precondition(rollover.inputs.toggles == 2 && rollover.completed == 2)
 
         let drift = Fixture("K", "com.google.Chrome")
         press(drift.app, kVK_ANSI_J, down: true)
