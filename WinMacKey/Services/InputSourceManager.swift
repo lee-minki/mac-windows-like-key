@@ -220,14 +220,27 @@ class InputSourceManager {
 
     // The requesting editor was verified before this call. Recheck the source
     // at the write since the user or another client can still change it.
+    private(set) var exactSelectionFailure: String?
     func selectConfiguredSource(_ target: String, ifCurrent original: String) -> Bool {
+        exactSelectionFailure = nil
         let pair: Set<String> = ["com.apple.keylayout.ABC", "com.apple.inputmethod.Korean.2SetKorean"]
-        guard Set([original, target]) == pair, Set([source1ID, source2ID]) == pair else { return false }
+        guard Set([original, target]) == pair, Set([source1ID, source2ID]) == pair else {
+            exactSelectionFailure = "pair"
+            return false
+        }
         let query = [kTISPropertyInputSourceID as String: target]
         guard let sources = TISCreateInputSourceList(query as CFDictionary, false)?.takeRetainedValue() as? [TISInputSource],
-              sources.count == 1, let source = sources.first,
-              currentSourceID() == original else { return false }
-        return TISSelectInputSource(source) == noErr
+              sources.count == 1, let source = sources.first else {
+            exactSelectionFailure = "lookup"
+            return false
+        }
+        guard currentSourceID() == original else {
+            exactSelectionFailure = "source-changed"
+            return false
+        }
+        let status = TISSelectInputSource(source)
+        if status != noErr { exactSelectionFailure = "tis-\(status)" }
+        return status == noErr
     }
 
     @discardableResult

@@ -15,7 +15,7 @@ class StateManager: ObservableObject {
     var localFocusWaitNanos: (() -> UInt64)?
     var onLocalSwitchUnconfirmed: (() -> Void)?
     var prepareEnglishRecovery: (() -> Bool)?
-    var prepareSearchRecovery: ((_ bundle: String, _ reserveVerificationWindow: Bool) -> Bool)?
+    var prepareSearchRecovery: ((_ bundle: String, _ reserveVerificationWindow: Bool, _ cutoff: UInt64) -> Bool?)?
     
     /// 현재 입력 소스 표시 이름 (UI 바인딩용)
     @Published var currentSourceName: String = ""
@@ -41,6 +41,8 @@ class StateManager: ObservableObject {
         var returnedToOriginalAt: UInt64?
         var musicDwellOriginalDeadline: UInt64?
         var appStoreOriginalSince: UInt64?
+        var appStoreExclusion: String?
+        var checkedAppStoreField = false
         let focusDeadline: UInt64?
         let beginAt: UInt64
         let isFocused: () -> Bool
@@ -258,12 +260,12 @@ class StateManager: ObservableObject {
             // shortcut or an unidentifiable search field does not justify a write.
             guard let returned = request.returnedToOriginalAt,
                   now - returned >= Self.settleNanos else { return false }
-            return prepareSearchRecovery?(recovery.rawValue, true) == true
+            return prepareSearchRecovery?(recovery.rawValue, true, (request.musicDwellOriginalDeadline ?? request.deadline) + 15_000_000) == true
         case .appStoreSearch:
             // A complete chord can leave the newly focused search in its old
             // language. Require repeated positive reads of that exact source.
             guard let since = request.appStoreOriginalSince, now - since >= Self.settleNanos else { return false }
-            return prepareSearchRecovery?(recovery.rawValue, true) == true
+            return prepareSearchRecovery?(recovery.rawValue, true, (request.musicDwellOriginalDeadline ?? request.deadline) + 15_000_000) == true
         }
     }
 
@@ -276,12 +278,54 @@ class StateManager: ObservableObject {
         // the 150ms source deadline. Keep both the old watchdog and cutoff.
         guard now < readyAt, readyAt <= request.deadline + 10_000_000,
               inputSourceManager.currentSourceID() == request.original,
-              prepareSearchRecovery?(SourceRecovery.musicSearch.rawValue, false) == true,
+              prepareSearchRecovery?(SourceRecovery.musicSearch.rawValue, false, request.deadline + 15_000_000) == true,
               isCurrentVerification(generation), request.isFocused(),
               uptimeNanoseconds() < request.deadline + 15_000_000,
               inputSourceManager.currentSourceID() == request.original else { return false }
         localSwitch?.musicDwellOriginalDeadline = request.deadline
         localSwitch?.deadline = readyAt
+        return true
+    }
+
+    private func attemptExpiredRecovery(_ request: LocalSwitch, generation: UInt64, now: UInt64) -> Bool {
+        let deadline = request.musicDwellOriginalDeadline ?? request.deadline
+        let cutoff = deadline + 15_000_000
+        func reject(_ reason: String) -> Bool {
+            if request.recovery == .appStoreSearch || request.appStoreExclusion != nil {
+                let late = (now - deadline) / 1_000_000
+                let gate = (uptimeNanoseconds() - now) / 1_000_000
+                logger.info("App Store recovery declined: reason=\(reason, privacy: .public) deadlineLateMs=\(late) gateMs=\(gate)")
+            }
+            return false
+        }
+        guard let recovery = request.recovery else { return reject(request.appStoreExclusion ?? "ineligible") }
+        guard request.acquiredFocus else { return reject("unbound") }
+        guard request.shortcut.didPostSpaceDown, request.shortcut.finished else { return reject("incomplete-chord") }
+        guard now < cutoff else { return reject("late-before-gate") }
+        guard inputSourceManager.currentSourceID() == request.original else { return reject("source-changed") }
+        guard prepareRecovery(recovery, for: request, at: now) else {
+            if recovery == .appStoreSearch, request.appStoreOriginalSince.map({ now - $0 >= Self.settleNanos }) != true {
+                return reject("original-not-settled")
+            }
+            return reject("gate-rejected")
+        }
+        guard isCurrentVerification(generation), request.isFocused() else { return reject("owner-changed") }
+        guard recovery == .chrome || uptimeNanoseconds() < cutoff else { return reject("late-after-gate") }
+        localSwitch?.recovery = nil
+        localSwitch?.deadline = uptimeNanoseconds() + 55_000_000
+        localSwitch?.targetSince = nil
+        guard inputSourceManager.selectConfiguredSource(request.target, ifCurrent: request.original) else {
+            return reject(inputSourceManager.exactSelectionFailure ?? "write-rejected")
+        }
+        switch recovery {
+        case .appStoreSearch:
+            localSwitch?.appStoreExclusion = "write-not-settled"
+            logger.info("App Store search kept its original source after the complete chord; selected its exact target once")
+        case .musicSearch:
+            logger.info("Music search returned to Korean after ABC; requested its exact ABC target once")
+        case .chrome:
+            logger.info("Chrome Korean-to-ABC shortcut timed out; requested its exact ABC target once")
+        }
         return true
     }
 
@@ -296,29 +340,7 @@ class StateManager: ObservableObject {
         guard now < request.deadline else {
             if waitForMusicReturnDwell(request, generation: generation, now: now) { return }
             guard isCurrentVerification(generation) else { return }
-            let cutoff = (request.musicDwellOriginalDeadline ?? request.deadline) + 15_000_000
-            // Only a completed native chord can be repaired. An exact selection
-            // cannot toggle a target away if another client just reached it.
-            if let recovery = request.recovery, request.acquiredFocus,
-               request.shortcut.didPostSpaceDown, request.shortcut.finished,
-               now < cutoff,
-               inputSourceManager.currentSourceID() == request.original,
-               prepareRecovery(recovery, for: request, at: now), isCurrentVerification(generation), request.isFocused(),
-               recovery == .chrome || uptimeNanoseconds() < cutoff {
-                localSwitch?.recovery = nil
-                localSwitch?.deadline = uptimeNanoseconds() + 55_000_000
-                localSwitch?.targetSince = nil
-                if inputSourceManager.selectConfiguredSource(request.target, ifCurrent: request.original) {
-                    if recovery == .appStoreSearch {
-                        logger.info("App Store search kept its original source after the complete chord; selected its exact target once")
-                    } else if recovery == .musicSearch {
-                        logger.info("Music search returned to Korean after ABC; requested its exact ABC target once")
-                    } else {
-                        logger.info("Chrome Korean-to-ABC shortcut timed out; requested its exact ABC target once")
-                    }
-                    return
-                }
-            }
+            if attemptExpiredRecovery(request, generation: generation, now: now) { return }
             if isCurrentVerification(generation) { finishLocalSwitch(confirmed: false) }
             return
         }
@@ -348,7 +370,10 @@ class StateManager: ObservableObject {
             // also cannot detect focus moving to another field in the same app.
             let pendingSource = inputSourceManager.currentSourceID()
             if pendingSource == request.target {
-                if request.recovery == .appStoreSearch { localSwitch?.recovery = nil }
+                if request.recovery == .appStoreSearch {
+                    localSwitch?.appStoreExclusion = "target-observed"
+                    localSwitch?.recovery = nil
+                }
                 request.shortcut.cancel()
             } else if pendingSource != request.original {
                 finishLocalSwitch(confirmed: false)
@@ -362,9 +387,24 @@ class StateManager: ObservableObject {
             if observed != request.original {
                 // Only repair a chord with no response. Even one observation of
                 // the target (or an unknown source) vetoes a write for this tap.
+                localSwitch?.appStoreExclusion = observed == request.target ? "target-observed" : "unconfirmed-source"
                 localSwitch?.recovery = nil
             } else if request.shortcut.didPostSpaceDown && request.shortcut.finished {
-                localSwitch?.appStoreOriginalSince = request.appStoreOriginalSince ?? now
+                let since = request.appStoreOriginalSince ?? now
+                localSwitch?.appStoreOriginalSince = since
+                // Only an otherwise unanswered, complete Store shortcut reaches this
+                // branch. Start the AX identity/role check before the write deadline
+                // so a busy first lookup can be retried once in the original budget.
+                if !request.checkedAppStoreField, now - since >= Self.settleNanos,
+                   now + 30_000_000 >= request.deadline, now + 12_000_000 < request.deadline {
+                    localSwitch?.checkedAppStoreField = true
+                    let ready = prepareSearchRecovery?(SourceRecovery.appStoreSearch.rawValue, false, request.deadline)
+                    guard isCurrentVerification(generation) else { return }
+                    if ready == false {
+                        localSwitch?.recovery = nil
+                        localSwitch?.appStoreExclusion = "field-veto-before-deadline"
+                    }
+                }
             }
         }
         if observed != request.target {

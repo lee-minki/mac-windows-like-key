@@ -286,7 +286,7 @@ private enum LocalGUISwitchSmoke {
                 if ms == 27 { t.inputs.selected = target }
                 if ms == 37 { t.inputs.selected = start }
             }
-            t.state.prepareSearchRecovery = { app, _ in app == music }
+            t.state.prepareSearchRecovery = { app, _, _ in app == music }
             return t
         }
         for acceptsCorrection in [true, false] {
@@ -307,12 +307,12 @@ private enum LocalGUISwitchSmoke {
         }
 
         let differentField = bounced()
-        differentField.state.prepareSearchRecovery = { _, _ in false }
+        differentField.state.prepareSearchRecovery = { _, _, _ in false }
         let foregroundChanged = bounced()
-        foregroundChanged.state.prepareSearchRecovery = { _, _ in foregroundChanged.focused = false; return true }
+        foregroundChanged.state.prepareSearchRecovery = { _, _, _ in foregroundChanged.focused = false; return true }
         let reverse = bounced(abc)
         let neverSelectedABC = Trial(korean)
-        neverSelectedABC.state.prepareSearchRecovery = { app, _ in app == music }
+        neverSelectedABC.state.prepareSearchRecovery = { app, _, _ in app == music }
         let unstableReturn = bounced()
         unstableReturn.clock.onTick = { [unowned unstableReturn] ms in
             if ms == 130 { unstableReturn.inputs.selected = abc }
@@ -348,7 +348,7 @@ private enum LocalGUISwitchSmoke {
         let late = trial()
         var checks: [Int] = []
         var reserved: [Bool] = []
-        late.state.prepareSearchRecovery = { app, reserve in
+        late.state.prepareSearchRecovery = { app, reserve, _ in
             checks.append(late.clock.elapsedMs)
             reserved.append(reserve)
             return app == music
@@ -361,19 +361,19 @@ private enum LocalGUISwitchSmoke {
                      late.completedAt.count == 1 && late.completedAt[0] >= 190)
 
         let moved = trial()
-        moved.state.prepareSearchRecovery = { _, reserve in !reserve }
+        moved.state.prepareSearchRecovery = { _, reserve, _ in !reserve }
         let override = trial()
-        override.state.prepareSearchRecovery = { _, reserve in
+        override.state.prepareSearchRecovery = { _, reserve, _ in
             if reserve { override.inputs.selected = french }
             return true
         }
         let stale = trial()
-        stale.state.prepareSearchRecovery = { _, reserve in
+        stale.state.prepareSearchRecovery = { _, reserve, _ in
             if reserve { stale.clock.elapsedMs = 166 }
             return true
         }
         let oscillates = trial()
-        oscillates.state.prepareSearchRecovery = { app, _ in app == music }
+        oscillates.state.prepareSearchRecovery = { app, _, _ in app == music }
         let originalTick = oscillates.clock.onTick
         oscillates.clock.onTick = { ms in
             originalTick?(ms)
@@ -381,9 +381,9 @@ private enum LocalGUISwitchSmoke {
             if ms == 154 { oscillates.inputs.selected = korean }
         }
         let reverse = trial(start: abc)
-        reverse.state.prepareSearchRecovery = { app, _ in app == music }
+        reverse.state.prepareSearchRecovery = { app, _, _ in app == music }
         let tooLate = trial(returnedAt: 132)
-        tooLate.state.prepareSearchRecovery = { app, _ in app == music }
+        tooLate.state.prepareSearchRecovery = { app, _, _ in app == music }
         for t in [moved, override, stale, oscillates, reverse, tooLate] {
             t.press(music)
             await t.finish()
@@ -398,7 +398,7 @@ private enum LocalGUISwitchSmoke {
             let target = start == abc ? korean : abc
             for writeTakesEffect in [true, false] {
                 let t = Trial(start, pair: [korean, abc])
-                t.state.prepareSearchRecovery = { app, _ in app == store }
+                t.state.prepareSearchRecovery = { app, _, _ in app == store }
                 t.inputs.recover = {
                     precondition(t.clock.elapsedMs == 150 && t.phases == completeChord && t.inputs.selected == start)
                     if writeTakesEffect { t.inputs.selected = target }
@@ -419,7 +419,7 @@ private enum LocalGUISwitchSmoke {
             let target = start == abc ? korean : abc
             for interruption in [target, ""] {
                 let t = Trial(start)
-                t.state.prepareSearchRecovery = { app, _ in app == store }
+                t.state.prepareSearchRecovery = { app, _, _ in app == store }
                 t.clock.onTick = { ms in
                     // Between SpaceDown and ControlUp. The original later stays
                     // selected for much longer than the recovery dwell time.
@@ -432,22 +432,45 @@ private enum LocalGUISwitchSmoke {
                              t.completedAt.isEmpty && t.unconfirmed == 1 && t.inputs.selected == start)
             }
         }
+        // The cold native Store timed out the first focused-element read in
+        // 8–9ms. Keep the same absolute deadline and demand a positive final read.
+        for start in [abc, korean] {
+            for (preflight, final) in [(nil, true), (nil, nil), (nil, false), (true, false), (false, true)] as [(Bool?, Bool?)] {
+                let t = Trial(start)
+                let target = start == abc ? korean : abc
+                var checks: [Int] = []
+                t.state.prepareSearchRecovery = { app, reserve, _ in
+                    precondition(app == store)
+                    checks.append(t.clock.elapsedMs)
+                    if !reserve, preflight == nil { t.clock.elapsedMs += 9 }
+                    return reserve ? final : preflight
+                }
+                t.inputs.recover = { t.inputs.selected = target; return true }
+                t.press(store)
+                await t.finish()
+                let success = preflight != false && final == true
+                precondition(checks == (preflight == false ? [120] : [120, 150]))
+                precondition(t.phases == completeChord && t.inputs.localRequests == 1 &&
+                             t.inputs.recoveryCalls == (success ? 1 : 0) && t.completedAt.count == (success ? 1 : 0))
+            }
+        }
+
         let otherField = Trial(abc)
-        otherField.state.prepareSearchRecovery = { _, _ in false }
+        otherField.state.prepareSearchRecovery = { _, _, _ in false }
         let lostOwner = Trial(abc)
-        lostOwner.state.prepareSearchRecovery = { _, _ in lostOwner.focused = false; return true }
+        lostOwner.state.prepareSearchRecovery = { _, _, _ in lostOwner.focused = false; return true }
         let stalledCheck = Trial(abc)
-        stalledCheck.state.prepareSearchRecovery = { _, _ in stalledCheck.clock.elapsedMs += 20; return true }
+        stalledCheck.state.prepareSearchRecovery = { _, _, _ in stalledCheck.clock.elapsedMs += 20; return true }
         let menuChanged = Trial(abc)
-        menuChanged.state.prepareSearchRecovery = { _, _ in menuChanged.inputs.selected = french; return true }
+        menuChanged.state.prepareSearchRecovery = { _, _, _ in menuChanged.inputs.selected = french; return true }
         let unstableOriginal = Trial(abc)
-        unstableOriginal.state.prepareSearchRecovery = { app, _ in app == store }
+        unstableOriginal.state.prepareSearchRecovery = { app, _, _ in app == store }
         unstableOriginal.clock.onTick = { ms in
             if ms == 128 { unstableOriginal.inputs.selected = "" }
             if ms == 132 { unstableOriginal.inputs.selected = abc }
         }
         let cancelledChord = Trial(abc)
-        cancelledChord.state.prepareSearchRecovery = { app, _ in app == store }
+        cancelledChord.state.prepareSearchRecovery = { app, _, _ in app == store }
         cancelledChord.clock.onTick = { ms in
             if ms == 8 { cancelledChord.inputs.selected = korean }
             if ms == 17 { cancelledChord.inputs.selected = abc }

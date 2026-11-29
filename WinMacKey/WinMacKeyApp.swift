@@ -272,8 +272,8 @@ class AppState: ObservableObject {
         stateManager.prepareEnglishRecovery = { [weak self] in
             self?.keyInterceptor.prepareLocalSourceRecovery() == true
         }
-        stateManager.prepareSearchRecovery = { [weak self] bundle, reserveWindow in
-            self?.keyInterceptor.prepareLocalSourceRecovery(searchIn: bundle, reserveVerificationWindow: reserveWindow) == true
+        stateManager.prepareSearchRecovery = { [weak self] bundle, reserveWindow, cutoff in
+            self?.keyInterceptor.prepareLocalSourceRecovery(searchIn: bundle, reserveVerificationWindow: reserveWindow, before: cutoff)
         }
         stateManager.onLocalSwitchUnconfirmed = { [weak self] in
             self?.keyInterceptor.endUnconfirmedInputSourceCommitWindow()

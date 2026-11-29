@@ -229,14 +229,16 @@ class KeyInterceptor: ObservableObject {
             }
         }
 
-        func isSearchField(in bundle: String) -> Bool {
-            guard application.bundleIdentifier == bundle, let element else { return false }
+        func searchFieldRejection(in bundle: String, timeout: Float) -> String? {
+            guard application.bundleIdentifier == bundle, let element else { return "origin" }
             let keys = [kAXRoleAttribute, kAXSubroleAttribute] as CFArray
-            AXUIElementSetMessagingTimeout(element, 0.008)
+            AXUIElementSetMessagingTimeout(element, timeout)
             var result: CFArray?
             guard AXUIElementCopyMultipleAttributeValues(element, keys, [], &result) == .success,
-                  let roles = result as? [String], roles.count == 2 else { return false }
-            return roles[0] == kAXTextFieldRole && roles[1] == kAXSearchFieldSubrole
+                  let roles = result as? [Any], roles.count == 2, let role = roles[0] as? String else { return "role-unavailable" }
+            guard role == kAXTextFieldRole else { return "role-different" }
+            guard let subrole = roles[1] as? String else { return "subrole-unavailable" }
+            return subrole == kAXSearchFieldSubrole ? nil : "subrole-different"
         }
 
         func ownsSameField(as other: Self) -> Bool {
@@ -333,6 +335,7 @@ class KeyInterceptor: ObservableObject {
     private var checkLocalFieldAfterClick = false
     private var pendingFocusRead = false
     private var localReplayFocus: LocalReplayFocus?
+    private var preparedAppStoreSearch: (window: UInt64, focus: LocalReplayFocus)?
     private var bufferedReplayWindow: BufferedReplayWindow = .none
     private var bufferedReplayStartedAt: UInt64 = 0
 
@@ -727,6 +730,7 @@ class KeyInterceptor: ObservableObject {
         let click = lastAppStoreClick.flatMap {
             $0.isCurrent && now >= $0.timestamp && now - $0.timestamp < 120_000_000 ? $0 : nil
         }
+        preparedAppStoreSearch = nil
         let focus = LocalReplayFocus(application, click: click)
         localReplayFocus = focus
         checkLocalFieldAfterClick = false
@@ -764,9 +768,25 @@ class KeyInterceptor: ObservableObject {
         return focus.matches(requireIdentifiedField: true)
     }
 
-    func prepareLocalSourceRecovery(searchIn bundle: String? = nil, reserveVerificationWindow: Bool = true) -> Bool {
-        guard bufferedReplayWindow == .inputSourceCommit, let focus = localReplayFocus,
-              focus.resolved, focus.isForegroundOwner, focus.sameClickEpoch else { return false }
+    func prepareLocalSourceRecovery(searchIn bundle: String? = nil, reserveVerificationWindow: Bool = true, before cutoff: UInt64? = nil) -> Bool? {
+        let start = DispatchTime.now().uptimeNanoseconds
+        let store = bundle == "com.apple.AppStore"
+        func remainingAXTime(_ maximum: Float) -> Float? {
+            guard store, let cutoff else { return maximum }
+            let now = DispatchTime.now().uptimeNanoseconds
+            guard now < cutoff else { return nil }
+            return min(maximum, Float(cutoff - now) / 1_000_000_000)
+        }
+        func reject(_ reason: String, unavailable: Bool = false) -> Bool? {
+            if bundle == "com.apple.AppStore" {
+                let elapsed = (DispatchTime.now().uptimeNanoseconds - start) / 1_000_000
+                logger.info("App Store recovery field gate: reason=\(reason, privacy: .public) axMs=\(elapsed)")
+            }
+            return unavailable ? nil : false
+        }
+        guard bufferedReplayWindow == .inputSourceCommit, let focus = localReplayFocus, focus.resolved else { return reject("origin") }
+        guard focus.isForegroundOwner else { return reject("foreground") }
+        guard focus.sameClickEpoch else { return reject("click") }
         if let bundle {
             // An intervening navigation or source shortcut can own the next
             // input. Do not apply an older request in either native search.
@@ -775,11 +795,35 @@ class KeyInterceptor: ObservableObject {
                 let code = Int(event.getIntegerValueField(.keyboardEventKeycode))
                 return !event.flags.intersection([.maskCommand, .maskControl, .maskAlternate, .maskSecondaryFn]).isEmpty ||
                     [kVK_Tab, kVK_Return, kVK_ANSI_KeypadEnter, kVK_Escape].contains(code)
-            }) else { return false }
-            if bundle == "com.apple.AppStore", focus.matches() != true { return false }
-            guard focus.isSearchField(in: bundle) else { return false }
+            }) else { return reject("intervention") }
+            let prepared = store && preparedAppStoreSearch.map {
+                $0.window == bufferedReplayStartedAt && focus.ownsSameField(as: $0.focus)
+            } == true
+            if !prepared {
+                if store {
+                    guard let time = remainingAXTime(reserveVerificationWindow ? 0.012 : 0.008) else { return reject("ax-budget") }
+                    let same = focus.matches(timeout: time, requireIdentifiedField: true)
+                    guard same == true else {
+                        return reject(same == nil ? "before-role-unavailable" : "before-role-different", unavailable: same == nil)
+                    }
+                }
+                guard let time = remainingAXTime(0.008) else { return reject("ax-budget") }
+                if let reason = focus.searchFieldRejection(in: bundle, timeout: time) {
+                    return reject(reason, unavailable: reason == "role-unavailable" || reason == "subrole-unavailable")
+                }
+            }
+            if store && !reserveVerificationWindow {
+                // Identity and search role belong to this exact buffer. A fresh
+                // read of the same element is still required at the write.
+                preparedAppStoreSearch = (bufferedReplayStartedAt, focus)
+                return true
+            }
         }
-        guard focus.matches() == true, focus.isForegroundOwner, focus.sameClickEpoch else { return false }
+        guard let time = remainingAXTime(store ? 0.012 : 0.008) else { return reject("ax-budget") }
+        let same = focus.matches(timeout: time, requireIdentifiedField: store)
+        guard same == true else { return reject(same == nil ? "final-field-unavailable" : "final-field-different", unavailable: same == nil) }
+        guard focus.isForegroundOwner else { return reject("final-foreground") }
+        guard focus.sameClickEpoch else { return reject("final-click") }
         if reserveVerificationWindow {
             scheduleBufferedReplayFlush(after: 0.070, reason: "local-switch-timeout")
         }
@@ -1226,6 +1270,7 @@ class KeyInterceptor: ObservableObject {
         let activeWindow = bufferedReplayWindow
         let focus = localReplayFocus
         localReplayFocus = nil
+        preparedAppStoreSearch = nil
         guard activeWindow != .none else { return }
         bufferedReplayWindow = .none
         bufferedReplayStartedAt = 0
@@ -1364,6 +1409,7 @@ class KeyInterceptor: ObservableObject {
         pendingFocusRead = false
         initialFocusRead = nil
         localReplayFocus = nil
+        preparedAppStoreSearch = nil
         bufferedReplayWindow = .none
         bufferedReplayStartedAt = 0
         if dropBufferedEvents {

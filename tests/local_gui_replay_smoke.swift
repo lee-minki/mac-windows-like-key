@@ -32,7 +32,7 @@ enum Probe {
                 original = nil
             }
         }
-        func isSearchField(in bundle: String) -> Bool { Probe.bundle == bundle && original == "search" }
+        func searchFieldRejection(in bundle: String, timeout: Float) -> String? { Probe.bundle == bundle && original == "search" ? nil : "role-different" }
         func ownsSameField(as other: Self) -> Bool {
             original != nil && original == other.original
         }
@@ -55,6 +55,10 @@ enum Probe {
             return copy
         }
         func matches(timeout: Float = 0.008, requireIdentifiedField: Bool = false) -> Bool? {
+            if requireIdentifiedField, unavailableIdentifiedReads > 0 {
+                unavailableIdentifiedReads -= 1
+                return nil
+            }
             if replayReadBusy() { return nil }
             if delayFieldRead && timeout < 0.08 { return nil }
             return appActive && original == currentField && (!requiresClickFocus || sameClickEpoch)
@@ -75,6 +79,7 @@ enum Probe {
     static var activeUntil: DispatchTime?
     static var appActive: Bool { activeUntil.map { DispatchTime.now() < $0 } ?? true }
     static var delayFieldRead = false
+    static var unavailableIdentifiedReads = 0
     private static let readLock = NSLock()
     private static var busyUntil: DispatchTime = .init(uptimeNanoseconds: 0)
     private static var failedReads = 0
@@ -250,6 +255,20 @@ enum Probe {
                 precondition(f.inputs.requests == 1 && f.inputs.toggles == 1 &&
                              out.allSatisfy { $0.language == expected } && f.completed == (editor == "search" ? 1 : 0))
             }
+        }
+        for unavailable in [1, 2] {
+            let f = Fixture("A", "com.apple.AppStore")
+            field = "search"
+            f.beforeSearchRecovery = { reserveWindow in
+                if !reserveWindow { unavailableIdentifiedReads = unavailable }
+            }
+            f.inputs.ignoreChord = true
+            tap(f.app, kVK_F16)
+            tap(f.app, kVK_ANSI_R)
+            waitUntil { out.count == 2 && !f.state.hasPendingInputSourceVerification }
+            let expected = unavailable == 1 ? "K" : "A"
+            precondition(unavailableIdentifiedReads == 0 && out.allSatisfy { $0.language == expected } &&
+                         f.completed == (unavailable == 1 ? 1 : 0) && f.inputs.requests == 1)
         }
         let overrides: [(Int, CGEventFlags)] = [(kVK_Space, .maskControl), (kVK_ANSI_L, .maskCommand), (kVK_Tab, [])]
         for (start, bundle) in [("A", "com.apple.AppStore"), ("K", "com.apple.Music")] {
@@ -571,6 +590,7 @@ private final class Fixture {
     var completed = 0
     var beforeBind: (() -> Void)?
     var beforeReplay: (() -> Void)?
+    var beforeSearchRecovery: ((Bool) -> Void)?
 
     init(_ start: String, _ bundle: String) {
         Probe.language = start
@@ -581,6 +601,7 @@ private final class Fixture {
         Probe.transition = nil
         Probe.activeUntil = nil
         Probe.delayFieldRead = false
+        Probe.unavailableIdentifiedReads = 0
         Probe.busyReplayReads(for: 0)
         Probe.canIdentify = true
         Probe.clicks = 0
@@ -594,8 +615,9 @@ private final class Fixture {
         }
         state.localFocusWaitNanos = { [weak self] in self?.app.localFocusWaitNanos ?? 80_000_000 }
         state.localSwitchFieldIsFocused = { [weak self] in self?.app.localBufferIsStillFocused() }
-        state.prepareSearchRecovery = { [weak self] bundle, reserveWindow in
-            self?.app.prepareLocalSourceRecovery(searchIn: bundle, reserveVerificationWindow: reserveWindow) == true
+        state.prepareSearchRecovery = { [weak self] bundle, reserveWindow, cutoff in
+            self?.beforeSearchRecovery?(reserveWindow)
+            return self?.app.prepareLocalSourceRecovery(searchIn: bundle, reserveVerificationWindow: reserveWindow, before: cutoff)
         }
         state.prepareEnglishRecovery = { [weak self] in self?.app.prepareLocalSourceRecovery() == true }
         app.localShortcutHoldsControl = { [weak self] in self?.state.localShortcutHoldsControl == true }
