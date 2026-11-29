@@ -14,7 +14,7 @@ class UpdateService: ObservableObject {
     /// Ed25519 public key for verifying update assets (raw 32 bytes, base64 encoded).
     /// `scripts/setup-update-signing.sh` 가 키 생성 시 이 라인을 자동 갱신합니다.
     /// 빈 문자열이면 서명 검증이 비활성화됨 (개발 빌드용 폴백).
-    static let updateSigningPublicKeyBase64: String = "ajQV1+y6XqbUoNPM2xP/ATAEQpgrLuC9bXnmY6Tq+9A="
+    static let updateSigningPublicKeyBase64: String = "7pwURFmzzjVhcGf7YIfu/xnwPdZSXUcR2kHHcidfBkg="
 
     /// 현재 앱 버전 (Bundle에서 가져옴)
     var currentVersion: String {

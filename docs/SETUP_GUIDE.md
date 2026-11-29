@@ -24,6 +24,8 @@
 
 ## STEP 0: 최초 실행 (서명·공증 완료)
 
+**기존 사용자**는 v1.8.7로 업그레이드할 때 공식 DMG로 앱을 한 번 수동 교체하세요. 이전 버전은 새 업데이트 서명 키를 인식하지 못합니다. 키보드 프로필과 스크롤 설정은 보존되며, v1.8.7 설치 후부터 앱 내 업데이트를 다시 이용할 수 있습니다. [수동 업그레이드 절차](REINSTALL_GUIDE.md#v187-수동-업그레이드)
+
 v1.8.7 DMG/ZIP의 지원 대상은 macOS 14.0 이상 Apple Silicon (arm64)입니다. Intel용 빌드·실행은 이번 릴리스에서 검증하지 않았습니다.
 
 v1.3.8 이후 빌드는 **Apple Developer ID 서명 + 공증(Notarization)** 을 거쳐 배포됩니다.
@@ -314,7 +316,7 @@ hidutil property --matching '{"Product":"Apple Internal Keyboard / Trackpad"}' -
 
 ### “업데이트 설치 요청을 검증하지 못했습니다”가 표시돼요
 
-v1.8.5와 v1.8.6에서는 macOS가 앱 번들에서 분리된 설치 도우미의 서명을 검증하는 단계나, 도우미가 임시 앱 폴더 경로 끝의 `/`를 비교하는 단계에서 교체가 중단될 수 있습니다. 메뉴바에서 WinMac Key를 정상 종료하고 공식 DMG의 앱을 응용 프로그램 폴더에 덮어쓴 뒤 다시 실행하세요. 기존 설정과 키보드 프로필은 유지됩니다. 자동 업데이트는 현재 설치된 앱의 도우미를 사용하므로, 수정본으로 처음 넘어갈 때도 수동 교체가 필요할 수 있습니다. [재설치 가이드](REINSTALL_GUIDE.md) · [GitHub 이슈 #8](https://github.com/lee-minki/mac-windows-like-key/issues/8)
+v1.8.5와 v1.8.6에서는 macOS가 앱 번들에서 분리된 설치 도우미의 서명을 검증하는 단계나, 도우미가 임시 앱 폴더 경로 끝의 `/`를 비교하는 단계에서 교체가 중단될 수 있습니다. 메뉴바에서 WinMac Key를 정상 종료하고 공식 DMG의 앱을 응용 프로그램 폴더에 덮어쓴 뒤 다시 실행하세요. 기존 설정과 키보드 프로필은 유지됩니다. v1.8.7로 처음 올릴 때는 업데이트 서명 키도 바뀌므로 위의 수동 업그레이드 절차를 따르세요. [재설치 가이드](REINSTALL_GUIDE.md) · [GitHub 이슈 #8](https://github.com/lee-minki/mac-windows-like-key/issues/8)
 
 ### "Right Command를 눌러도 전환이 안 돼요"
 

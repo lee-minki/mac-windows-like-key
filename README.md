@@ -63,7 +63,7 @@
 
 > v1.3.8 부터 **Apple Developer ID 서명 + 공증(Notarization)** 을 거쳐 배포되므로 별도 우회 없이 더블클릭으로 실행됩니다. (v1.3.7 이하 구버전이나 직접 빌드한 미서명 빌드만 우클릭 → "열기" 또는 `xattr -dr com.apple.quarantine /Applications/WinMacKey.app` 가 한 번 필요합니다.)
 
-이미 사용 중이라면 → **[재설치 가이드](docs/REINSTALL_GUIDE.md)** (업그레이드 / 클린 재설치 / 자동 업데이트가 막혔을 때)
+v1.8.6 이하에서 **v1.8.7로 올릴 때는 공식 DMG로 한 번 수동 교체**하세요. 업데이트 서명 키가 바뀌어 이전 앱은 새 파일의 서명을 검증할 수 없습니다. 프로필과 스크롤 설정은 유지되며 이후에는 앱 내 업데이트를 다시 사용할 수 있습니다. [재설치 가이드](docs/REINSTALL_GUIDE.md#v187-수동-업그레이드)
 
 ### Build From Source
 

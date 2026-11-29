@@ -12,7 +12,8 @@
 # 팀원과 공유: ~/.config/winmackey/update-signing.key 를 1Password 등 안전한 채널로 전달.
 # 그 머신에서도 동일 경로에 저장하면 release.sh가 자동 사용.
 
-set -e
+set -euo pipefail
+umask 077
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 KEY_DIR="${HOME}/.config/winmackey"
@@ -38,29 +39,8 @@ if [ -f "$KEY_PATH" ]; then
     fi
 fi
 
-# Ed25519는 LibreSSL 3.3.6 (Apple 기본) 에서 미지원 — OpenSSL 3.x (brew) 우선 사용
-OPENSSL_BIN=""
-for candidate in \
-    "/opt/homebrew/opt/openssl@3/bin/openssl" \
-    "/opt/homebrew/bin/openssl" \
-    "/usr/local/opt/openssl@3/bin/openssl" \
-    "/usr/local/bin/openssl"
-do
-    if [ -x "$candidate" ]; then
-        if "$candidate" version 2>/dev/null | grep -qE "^OpenSSL 3\."; then
-            OPENSSL_BIN="$candidate"
-            break
-        fi
-    fi
-done
-
-if [ -z "$OPENSSL_BIN" ]; then
-    echo "❌ OpenSSL 3.x가 필요합니다 (Apple 기본 LibreSSL은 Ed25519 미지원)."
-    echo "   설치: brew install openssl@3"
-    exit 1
-fi
-
-echo "   OpenSSL: $($OPENSSL_BIN version)"
+OPENSSL_BIN="$(bash "$REPO_ROOT/scripts/find-openssl3.sh")"
+echo "   OpenSSL: $("$OPENSSL_BIN" version)"
 
 if ! "$OPENSSL_BIN" genpkey -algorithm ed25519 -out "$KEY_PATH" 2>/dev/null; then
     echo "❌ Ed25519 키 생성 실패"
@@ -72,7 +52,7 @@ chmod 0600 "$KEY_PATH"
 # Ed25519 SubjectPublicKeyInfo DER의 끝 32바이트가 raw public key
 PUB_B64="$("$OPENSSL_BIN" pkey -in "$KEY_PATH" -pubout -outform DER 2>/dev/null | tail -c 32 | base64)"
 
-if [ -z "$PUB_B64" ]; then
+if [ "${#PUB_B64}" -ne 44 ]; then
     echo "❌ Public key 추출 실패"
     exit 1
 fi
@@ -86,7 +66,8 @@ if ! grep -q "$PLACEHOLDER" "$UPDATE_SERVICE"; then
 fi
 
 # sed로 base64 값만 교체 (라인 전체를 재생성)
-TMP="$(mktemp)"
+TMP="$(mktemp "${UPDATE_SERVICE}.XXXXXX")"
+trap 'rm -f "$TMP"' EXIT
 awk -v pubkey="$PUB_B64" '
     /static let updateSigningPublicKeyBase64: String = / {
         match($0, /^[[:space:]]*/)
@@ -96,6 +77,7 @@ awk -v pubkey="$PUB_B64" '
     }
     { print }
 ' "$UPDATE_SERVICE" > "$TMP"
+chmod "$(stat -f %Lp "$UPDATE_SERVICE")" "$TMP"
 mv "$TMP" "$UPDATE_SERVICE"
 
 echo "✅ 완료"

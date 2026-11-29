@@ -8,6 +8,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased] — v1.8.7
 
+### Changed
+
+- 업데이트 파일의 서명 키를 교체합니다. v1.8.6 이하에서 v1.8.7로 올릴 때는 공식 DMG를 한 번 수동 설치하세요. 이후 업데이트는 다시 앱에서 받을 수 있습니다. [설치 절차](docs/REINSTALL_GUIDE.md#v187-수동-업그레이드)
+
 ### Added
 - 대시보드에서 일반 마우스 휠과 트랙패드의 스크롤 방향을 각각 반전할 수 있습니다. 기본값은 마우스만 반전입니다.
 

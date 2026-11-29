@@ -268,34 +268,16 @@ if [ "$IS_DEVELOPER_ID" -eq 1 ]; then
 fi
 
 # ── Ed25519 서명 (자동 업데이트 무결성 검증용) ────────────────────────────────
-# LibreSSL은 Ed25519 미지원 — OpenSSL 3.x (brew) 사용
-ED_OPENSSL=""
-for candidate in \
-    "/opt/homebrew/opt/openssl@3/bin/openssl" \
-    "/opt/homebrew/bin/openssl" \
-    "/usr/local/opt/openssl@3/bin/openssl" \
-    "/usr/local/bin/openssl"
-do
-    if [ -x "$candidate" ] && "$candidate" version 2>/dev/null | grep -qE "^OpenSSL 3\."; then
-        ED_OPENSSL="$candidate"
-        break
-    fi
-done
-
 SIG_FILES=()
 if [ -f "$UPDATE_SIGN_KEY" ]; then
-    if [ -z "$ED_OPENSSL" ]; then
-        echo "❌ Update signing key는 있지만 OpenSSL 3.x를 찾지 못함 (LibreSSL은 Ed25519 미지원)"
-        echo "   brew install openssl@3"
-        exit 1
-    fi
+    ED_OPENSSL="$(bash "$PROJECT_DIR/scripts/find-openssl3.sh")"
     embedded_key="$(sed -nE 's/.*static let updateSigningPublicKeyBase64: String = "([^"]+)".*/\1/p' "$PROJECT_DIR/WinMacKey/Services/UpdateService.swift")"
     signing_public_key="$("$ED_OPENSSL" pkey -in "$UPDATE_SIGN_KEY" -pubout -outform DER | tail -c 32 | base64)"
     if [ "$signing_public_key" != "$embedded_key" ]; then
         echo "배포 키의 공개키가 앱의 업데이트 검증 키와 일치하지 않습니다." >&2
         exit 1
     fi
-    echo "✍️  Ed25519 서명 생성 중 ($($ED_OPENSSL version))..."
+    echo "✍️  Ed25519 서명 생성 중 ($("$ED_OPENSSL" version))..."
     for asset in "$ZIP_PATH" "$DMG_PATH"; do
         sig_path="${asset}.sig"
         if "$ED_OPENSSL" pkeyutl -sign -inkey "$UPDATE_SIGN_KEY" -rawin -in "$asset" -out "$sig_path" 2>/dev/null; then
@@ -367,6 +349,13 @@ done
 # default branch (main)에 tag를 생성하므로 feature 브랜치에서 release할 때 필수.
 RELEASE_TARGET="$(git rev-parse HEAD)"
 
+RELEASE_SUMMARY="전체 변경 사항은 [변경 기록](https://github.com/lee-minki/mac-windows-like-key/blob/v${VERSION}/CHANGELOG.md)을 참고하세요."
+if [ "$VERSION" = "1.8.7" ]; then
+    RELEASE_SUMMARY="대시보드에서 마우스 휠과 트랙패드의 스크롤 방향을 따로 설정할 수 있습니다. 기본값은 마우스 휠만 반전입니다.
+
+**v1.8.6 이하에서 업그레이드할 때는 공식 DMG로 한 번 수동 설치하세요.** 업데이트 서명 키가 바뀌어 이전 앱은 새 파일의 서명을 검증할 수 없습니다. 키보드 프로필과 스크롤 설정은 보존됩니다. 이후에는 메뉴바의 **업데이트 확인**을 다시 사용할 수 있습니다."
+fi
+
 gh release create "v${VERSION}" \
     "${RELEASE_ASSETS[@]}" \
     --target "$RELEASE_TARGET" \
@@ -374,7 +363,7 @@ gh release create "v${VERSION}" \
     --notes "## WinMac Key v${VERSION}
 
 ### 변경 사항
-- (릴리스 노트를 여기에 작성하세요)
+${RELEASE_SUMMARY}
 
 ### 다운로드
 - \`${DMG_NAME}\` : 일반 사용자 (드래그 & 드롭 설치)
