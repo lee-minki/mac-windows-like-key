@@ -1,0 +1,14 @@
+{
+  "seed": "fixed-window-edit-v1",
+  "apps": {"A":"disposable local Chrome textarea A","B":"second same-PID disposable local Chrome textarea B","Music":"empty native search, exact AX identity","Store":"private App Store search, exact AX identity"},
+  "route": ["A","Music","Store","A","B","Store","Music","B","A"],
+  "chronology": [
+    "Verify own source field and move caret to end. Set Korean on even hops or ABC on odd hops, append XP or X and verify literal 테 or x in old field before moving, without punctuation.",
+    "Raise exact destination; alternate focus-only and controlled in-field click. Verify previous content and position caret at end. Send F16, keep it down for first physical shifted letter.",
+    "Even path types Bz.; odd path uses TjTek. (썼다.). Set caret to end, press Left, hold actual right Shift for even / left Shift for odd, press Left, release Shift. Verify selected UTF16 span is the penultimate character.",
+    "Replace selection by uppercase Q (even) or Korean dP=예 (odd). Press Right then Backspace only when caret verified at end, then !. Press one Space and F16 overlapping first letter of rkqt.=값. for even or K. for odd.",
+    "Exact planned destination suffix is BQ! 값. for even and 썼예! K. for odd. Compare first result, actual selection, replacement, final Unicode and both prior and accumulated text. No search or Return."
+  ],
+  "input": "HID-layer tagged CGEvent keyboard hardware positions, 11 ms nominal ordinary dwell, genuine left/right flagsChanged with physical side bits. No Unicode injection.",
+  "controls": "Identical binary/physical sequence in baseline and bounded background CPU mode. Report and preserve raw differences."
+}
