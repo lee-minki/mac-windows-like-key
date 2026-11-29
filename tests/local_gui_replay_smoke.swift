@@ -25,9 +25,9 @@ enum Probe {
             available = canIdentify
             readyAt = .now() + .milliseconds(coldDelayMs)
             original = available && coldDelayMs == 0 ? currentField : nil
-            if let click, bundle == "com.apple.AppStore", (original == "outline" || original == nil), clickHit == "search" {
+            if let click, bundle == "com.apple.AppStore", original == "outline" || original == nil {
                 captured = click
-                target = clickHit
+                target = clickHit ?? "outside search"
                 original = nil
             }
         }
@@ -38,6 +38,7 @@ enum Probe {
             guard available, DispatchTime.now() >= readyAt,
                   appActive, sameClickEpoch else { return nil }
             var copy = self
+            if let target, target != "search" { invalidated = true; return nil }
             if let target, target != currentField {
                 invalidated = currentField != "outline"
                 return nil
@@ -171,6 +172,13 @@ enum Probe {
         waitUntil { out.count == 4 }
         precondition(afterClick.inputs.toggles == 1 && afterClick.inputs.legacy == 0 &&
                      out.allSatisfy { $0.via == "replay" && $0.language == "A" })
+        let outside = Fixture("K", "com.apple.AppStore")
+        field = "outline"
+        transition = (.now() + .milliseconds(15), "search")
+        click(outside.app)
+        tap(outside.app, kVK_F16)
+        tap(outside.app, kVK_ANSI_A)
+        precondition(outside.inputs.toggles == 0 && out.map(\.via) == ["pass", "pass"])
         let otherField = Fixture("K", "com.apple.AppStore")
         field = "outline"
         clickHit = "search"
