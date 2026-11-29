@@ -217,21 +217,25 @@ enum Probe {
         let afterClick = Fixture("K", "com.apple.AppStore")
         field = "outline"
         clickHit = "search"
-        transition = (.now() + .milliseconds(25), "search")
+        transition = (.now() + .milliseconds(600), "search")
         click(afterClick.app)
         tap(afterClick.app, kVK_F16)
         tap(afterClick.app, kVK_ANSI_A)
         tap(afterClick.app, kVK_Space)
+        precondition(out.isEmpty && afterClick.inputs.toggles == 0 && currentField=="outline",
+                     "the real keys must return immediately, before a cold search field acquires focus")
         waitUntil { out.count == 4 }
         precondition(afterClick.inputs.toggles == 1 && afterClick.inputs.legacy == 0 &&
                      out.allSatisfy { $0.via == "replay" && $0.language == "A" })
         let outside = Fixture("K", "com.apple.AppStore")
         field = "outline"
+        coldDelayMs = 35
         transition = (.now() + .milliseconds(15), "search")
         click(outside.app)
         tap(outside.app, kVK_F16)
         tap(outside.app, kVK_ANSI_A)
-        precondition(outside.inputs.toggles == 0 && out.map(\.via) == ["origin", "origin"])
+        waitUntil { !outside.state.hasPendingInputSourceVerification }
+        precondition(outside.inputs.toggles == 0 && out.isEmpty, "an unproven click never delivers withheld text")
         let otherField = Fixture("K", "com.apple.AppStore")
         field = "outline"
         clickHit = "search"
@@ -239,7 +243,21 @@ enum Probe {
         click(otherField.app)
         tap(otherField.app, kVK_F16)
         tap(otherField.app, kVK_ANSI_A)
-        precondition(otherField.inputs.toggles == 0 && out.map(\.via) == ["origin", "origin"])
+        waitUntil { !otherField.state.hasPendingInputSourceVerification }
+        precondition(otherField.inputs.toggles == 0 && out.isEmpty, "an unrelated editor never receives the original down")
+        let asyncDeparture = Fixture("K", "com.apple.AppStore")
+        field = "outline"
+        clickHit = "search"
+        click(asyncDeparture.app)
+        tap(asyncDeparture.app, kVK_F16)
+        press(asyncDeparture.app, kVK_ANSI_R, down: true)
+        precondition(out.isEmpty)
+        activeUntil = .now()
+        press(asyncDeparture.app, kVK_ANSI_R, down: false)
+        precondition(out.isEmpty && asyncDeparture.inputs.toggles == 0,
+                     "a withheld click-owned down, its later up, and repeats cannot follow foreground focus")
+        tap(asyncDeparture.app, kVK_ANSI_R)
+        precondition(out.map(\.via) == ["pass","pass"], "the next independent key belongs to the new field")
         let otherClick = Fixture("K", "com.apple.AppStore")
         field = "outline"
         clickHit = "search"
@@ -357,6 +375,7 @@ private final class Fixture {
             self?.beforeBind?()
             return self?.app.bindLocalInputBuffer(to: .current) == true
         }
+        state.localFocusWaitNanos = { [weak self] in self?.app.localFocusWaitNanos ?? 80_000_000 }
         state.localSwitchFieldIsFocused = { [weak self] in self?.app.localBufferIsStillFocused() }
         state.prepareEnglishRecovery = { [weak self] in self?.app.prepareLocalEnglishRecovery() == true }
         app.onLocalSwitchBufferTimeout = { [weak self] in self?.state.cancelPendingInputSourceVerification() }

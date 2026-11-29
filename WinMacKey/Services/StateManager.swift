@@ -12,6 +12,7 @@ class StateManager: ObservableObject {
     var onInputSourceToggleVerificationFailed: (() -> Void)?
     var onLocalSwitchStarted: (() -> Bool)?
     var localSwitchFieldIsFocused: (() -> Bool?)?
+    var localFocusWaitNanos: (() -> UInt64)?
     var onLocalSwitchUnconfirmed: (() -> Void)?
     var prepareEnglishRecovery: (() -> Bool)?
     
@@ -219,7 +220,7 @@ class StateManager: ObservableObject {
         }
         let now = uptimeNanoseconds()
         let cold = localSwitchFieldIsFocused.map { $0() == nil } ?? false
-        let focusDeadline = cold ? now + Self.initialFocusBudgetNanos : nil
+        let focusDeadline = cold ? now + (localFocusWaitNanos?() ?? Self.initialFocusBudgetNanos) : nil
         localSwitch = LocalSwitch(target: target, original: source,
                                   deadline: (focusDeadline ?? now) + Self.localTimeoutNanos,
                                   allowsEnglishRecovery: recoverEnglish,
@@ -279,6 +280,10 @@ class StateManager: ObservableObject {
                     logger.info("Local switch cancelled on field or pointer change before shortcut press")
                     finishLocalSwitch(confirmed: false)
                     return
+                }
+                if !request.acquiredFocus, request.focusDeadline != nil,
+                   (localFocusWaitNanos?() ?? 0) > Self.initialFocusBudgetNanos {
+                    localSwitch?.deadline = min(request.deadline, now + Self.localTimeoutNanos)
                 }
                 localSwitch?.acquiredFocus = true
             }

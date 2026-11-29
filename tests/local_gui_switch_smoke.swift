@@ -291,6 +291,19 @@ private enum LocalGUISwitchSmoke {
         await cold.finish()
         precondition(cold.phases == completeChord && cold.phaseTimes.first == 79 &&
                      cold.completedAt == [177] && cold.inputs.legacyShortcuts == 0)
+        let clicked = Trial(korean)
+        clicked.state.localFocusWaitNanos = { 750_000_000 }
+        clicked.state.localSwitchFieldIsFocused = { clicked.clock.elapsedMs < 160 ? nil : true }
+        clicked.onPhase = { [unowned clicked] phase in if phase == "Control↑" { clicked.inputs.selected = abc } }
+        clicked.press(store)
+        await clicked.finish()
+        precondition(clicked.phaseTimes.first == 160 && clicked.completedAt == [258], "the chord gets its budget after the actual clicked field resolves")
+        let failedChord = Trial(korean)
+        failedChord.state.localFocusWaitNanos = { 750_000_000 }
+        failedChord.state.localSwitchFieldIsFocused = { failedChord.clock.elapsedMs < 150 ? nil : true }
+        failedChord.press(store)
+        await failedChord.finish()
+        precondition(failedChord.clock.elapsedMs == 300 && failedChord.unconfirmed == 1, "the acquisition allowance never extends a started chord")
         let lateActivation = Trial(korean)
         lateActivation.state.localSwitchFieldIsFocused = { lateActivation.clock.elapsedMs < 15 ? nil : true }
         lateActivation.clock.onTick = { ms in

@@ -264,6 +264,7 @@ class AppState: ObservableObject {
         stateManager.onLocalSwitchStarted = { [weak self] in
             self?.keyInterceptor.bindLocalInputBuffer(to: NSWorkspace.shared.frontmostApplication) ?? false
         }
+        stateManager.localFocusWaitNanos = { [weak self] in self?.keyInterceptor.localFocusWaitNanos ?? 80_000_000 }
         stateManager.localSwitchFieldIsFocused = { [weak self] in
             self?.keyInterceptor.localBufferIsStillFocused()
         }
