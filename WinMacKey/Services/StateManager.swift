@@ -1,5 +1,6 @@
 import Foundation
 import Combine
+import Carbon.HIToolbox
 import os.log
 
 /// 직렬 큐 기반 입력 소스 상태 관리자
@@ -13,6 +14,8 @@ class StateManager: ObservableObject {
     var onLocalSwitchStarted: (() -> Bool)?
     var localSwitchFieldIsFocused: (() -> Bool?)?
     var localFocusWaitNanos: (() -> UInt64)?
+    var onSecureInputInterruption: (() -> Void)?
+    var secureInputEnabled: () -> Bool = { IsSecureEventInputEnabled() }
     var onLocalSwitchUnconfirmed: (() -> Void)?
     var verifyBusyAppStoreSearch: ((_ cutoff: UInt64, _ ready: @escaping (Bool) -> Void) -> Bool)?
     var prepareEnglishRecovery: (() -> Bool)?
@@ -130,8 +133,16 @@ class StateManager: ObservableObject {
     /// - 그 외 GUI: Control+Space
     /// - Windows VDI: F16 릴레이 키
     /// 실제 상태 갱신은 macOS 입력소스 변경 알림에서 처리됩니다.
+    private func stopForSecureInput() -> Bool {
+        guard secureInputEnabled() else { return false }
+        cancelPendingInputSourceVerification()
+        onSecureInputInterruption?()
+        return true
+    }
+
     func handleTrigger(isVdiMode: Bool, localGUIBundleID: String? = nil, selectNotBefore: UInt64 = 0,
                        isRequestFocused: @escaping () -> Bool = { true }) {
+        if !isVdiMode && stopForSecureInput() { return }
         cancelPendingInputSourceVerification()
         let beforeName = inputSourceManager.currentSourceShortName()
 
@@ -164,6 +175,7 @@ class StateManager: ObservableObject {
 
     @discardableResult
     func handleTerminalTrigger() -> Bool {
+        guard !stopForSecureInput() else { return false }
         cancelPendingInputSourceVerification()
         let beforeName = inputSourceManager.currentSourceShortName()
 
@@ -342,6 +354,7 @@ class StateManager: ObservableObject {
     }
 
     private func selectRecoveryTarget(_ recovery: SourceRecovery, for request: LocalSwitch) -> Bool {
+        guard !stopForSecureInput() else { return false }
         localSwitch?.recovery = nil
         localSwitch?.deadline = uptimeNanoseconds() + 55_000_000
         localSwitch?.targetSince = nil
@@ -365,7 +378,7 @@ class StateManager: ObservableObject {
     }
 
     private func updateLocalSwitch(generation: UInt64) {
-        guard isCurrentVerification(generation), let request = localSwitch else { return }
+        guard isCurrentVerification(generation), let request = localSwitch, !stopForSecureInput() else { return }
         guard request.isFocused() else {
             logger.info("Local switch cancelled after foreground PID changed during polling")
             cancelPendingInputSourceVerification()
@@ -415,6 +428,7 @@ class StateManager: ObservableObject {
                 return
             }
         }
+        guard !stopForSecureInput() else { return }
         request.shortcut.advance(at: uptimeNanoseconds())
         guard isCurrentVerification(generation) else { return }
         let observed = inputSourceManager.currentSourceID()
@@ -493,7 +507,7 @@ class StateManager: ObservableObject {
                 for _ in 0..<self.pollIterations {
                     guard self.isCurrentVerification(generation) else { return }
                     await self.waitForNextPoll()
-                    guard self.isCurrentVerification(generation) else { return }
+                    guard self.isCurrentVerification(generation), !self.stopForSecureInput() else { return }
 
                     let currentIndex = self.inputSourceManager.currentSourceIndex()
                     if currentIndex != 0 && currentIndex != previousIndex {

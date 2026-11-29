@@ -61,7 +61,12 @@ enum Probe {
                 return true
             }) { return nil }
             if replayReadBusy() { return nil }
-            if delayFieldRead && timeout < 0.08 { return nil }
+            if delayFieldRead {
+                // One slow response completes off the main queue. A later
+                // read can then verify the same actual field while replaying.
+                if timeout < 0.070 { return nil }
+                delayFieldRead = false
+            }
             let same = appActive && original == currentField && (!requiresClickFocus || sameClickEpoch)
             if same && requireIdentifiedField && !Thread.isMainThread && redirectAfterWorkerRead {
                 DispatchQueue.main.async { Probe.field = "different field" }
@@ -83,6 +88,8 @@ enum Probe {
     static var canIdentify = true
     static var activeUntil: DispatchTime?
     static var appActive: Bool { activeUntil.map { DispatchTime.now() < $0 } ?? true }
+    static var secureInputEnabled = false
+    static var afterDelivery: ((Int, CGEventType, String) -> Void)?
     static var redirectAfterWorkerRead = false
     static var delayFieldRead = false
     static var unavailableIdentifiedReads = 0
@@ -119,6 +126,7 @@ enum Probe {
         out.append(Observed(code: Int(event.getIntegerValueField(.keyboardEventKeycode)),
                             type: event.type, shifted: event.flags.contains(.maskShift),
                             controlled: event.flags.contains(.maskControl), language: language, via: via))
+        afterDelivery?(Int(event.getIntegerValueField(.keyboardEventKeycode)), event.type, via)
     }
 
     static func press(_ app: KeyInterceptor, _ code: Int, down: Bool) {
@@ -139,12 +147,12 @@ enum Probe {
         press(app, code, down: false)
     }
 
-    static func waitUntil(_ condition: () -> Bool) {
+    static func waitUntil(line: UInt = #line, _ condition: () -> Bool) {
         let deadline = Date(timeIntervalSinceNow: 3)
         while !condition() && Date() < deadline {
             RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.001))
         }
-        precondition(condition(), "timed out waiting for replay")
+        precondition(condition(), "timed out waiting for replay at line \(line)")
     }
 
     @MainActor static func main() {
@@ -307,6 +315,38 @@ enum Probe {
         waitUntil { enteredWorker && out.count == 4 && !superseded.state.hasPendingInputSourceVerification }
         precondition(superseded.inputs.exactABCWrites == 0 && superseded.inputs.requests == 2 && superseded.completed == 1)
         precondition(out.map(\.language) == ["K", "K", "A", "A"])
+        for change in ["other-field", "secure", "busy", "same"] {
+            let f = Fixture("K", "com.google.Chrome")
+            var replayed: [Int] = []
+            afterDelivery = { code, type, via in
+                if via == "replay", type == .keyDown {
+                    replayed.append(code)
+                    if replayed.count == 1 {
+                        switch change {
+                        case "other-field": field = "automation destination"
+                        case "secure": secureInputEnabled = true
+                        case "busy": busyReplayReads(for: 20)
+                        default: break
+                        }
+                    }
+                }
+            }
+            tap(f.app, kVK_F16)
+            tap(f.app, kVK_ANSI_R)
+            tap(f.app, kVK_ANSI_J)
+            tap(f.app, kVK_ANSI_K)
+            let interrupted = change == "other-field" || change == "secure"
+            waitUntil { !f.state.hasPendingInputSourceVerification && out.count >= (interrupted ? 2 : 6) }
+            precondition(replayed == (interrupted ? [kVK_ANSI_R] : [kVK_ANSI_R,kVK_ANSI_J,kVK_ANSI_K]))
+            precondition(out.filter { $0.code == kVK_ANSI_R }.map(\.down) == [true,false])
+            if change == "busy" { precondition(unavailableReplayReads > 0) }
+            if change == "secure" { precondition(out.last?.via == "origin") }
+        }
+        let secureStart = Fixture("A", "com.google.Chrome")
+        secureInputEnabled = true
+        tap(secureStart.app, kVK_F16)
+        precondition(secureStart.inputs.requests == 0 && secureStart.inputs.toggles == 0)
+        secureInputEnabled = false
         let overrides: [(Int, CGEventFlags)] = [(kVK_Space, .maskControl), (kVK_ANSI_L, .maskCommand), (kVK_Tab, [])]
         for (start, bundle) in [("A", "com.apple.AppStore"), ("K", "com.apple.Music")] {
             for (code, flags) in overrides {
@@ -638,6 +678,8 @@ private final class Fixture {
         Probe.clickHit = nil
         Probe.transition = nil
         Probe.activeUntil = nil
+        Probe.secureInputEnabled = false
+        Probe.afterDelivery = nil
         Probe.delayFieldRead = false
         Probe.redirectAfterWorkerRead = false
         Probe.unavailableIdentifiedReads = 0
@@ -646,6 +688,8 @@ private final class Fixture {
         Probe.clicks = 0
         Probe.coldDelayMs = 0
         state = StateManager(inputSourceManager: inputs, observeSystemChanges: false)
+        state.secureInputEnabled = { Probe.secureInputEnabled }
+        state.onSecureInputInterruption = { [weak self] in self?.app.cancelForSecureInput() }
         app.cachedBundleId = bundle
         app.loadCustomMappings([:])
         state.onLocalSwitchStarted = { [weak self] in

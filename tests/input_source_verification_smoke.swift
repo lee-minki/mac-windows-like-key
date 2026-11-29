@@ -62,12 +62,14 @@ struct InputSourceVerificationSmoke {
 
     @MainActor
     private static func manager(_ backend: InertInputSources, _ clock: ManualPollClock) -> StateManager {
-        StateManager(
+        let state = StateManager(
             inputSourceManager: backend,
             observeSystemChanges: false,
             pollIterations: 1,
             waitForNextPoll: { await clock.wait() }
         )
+        state.secureInputEnabled = { false }
+        return state
     }
 
     private static func expect(_ condition: @autoclosure () -> Bool, _ message: String) {

@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="ko">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; form-action 'none'; base-uri 'none'">
+<title>WMK interruption probe</title>
+<style>
+  :root { color-scheme: light dark; font: 16px/1.5 system-ui, sans-serif; }
+  main { max-width: 46rem; margin: 2rem auto; padding: 0 1rem; }
+  textarea { width: 100%; box-sizing: border-box; font: inherit; }
+  label { display: block; margin-top: 1rem; }
+  output { display: block; white-space: pre-wrap; }
+</style>
+<main>
+  <h1>자동 입력이 끼어들 때의 포커스 시험</h1>
+  <label for="origin">원래 입력칸</label>
+  <textarea id="origin" rows="2" autofocus spellcheck="false" autocomplete="off"></textarea>
+  <label for="interruption">자동 입력칸</label>
+  <textarea id="interruption" rows="2" spellcheck="false" autocomplete="off"></textarea>
+  <h2>이 페이지의 입력 순서</h2>
+  <output id="trace"></output>
+  <h2>조합 중 문자열과 프레임별 변화</h2>
+  <pre id="composition"></pre>
+</main>
+<script>
+  const fields = document.querySelectorAll("textarea");
+  const trace = document.getElementById("trace");
+  const rows = [];
+  for (const field of fields) {
+    for (const kind of ["focus", "blur", "compositionstart", "compositionend", "input"]) {
+      field.addEventListener(kind, () => {
+        rows.push([Math.round(performance.now()), field.id, kind, field.value.length,
+          field.selectionStart, field.selectionEnd].join(" "));
+        if (rows.length > 48) rows.shift();
+        trace.textContent = rows.join("\n");
+      });
+    }
+  }
+  const samples = [];
+  const view = document.getElementById("composition");
+  const lastFrame = new Map();
+  const needsFrame = new Set();
+  let frame = 0;
+  let until = 0;
+  function sample(field, kind, composed, details = {}) {
+    const value = field.value;
+    const entry = {
+      ms: Math.round(performance.now() * 10) / 10,
+      field: field.id, kind, value, composed,
+      scalars: Array.from(value, char => char.codePointAt(0).toString(16).toUpperCase()),
+      selection: [field.selectionStart, field.selectionEnd], visibility: document.visibilityState,
+      ...details
+    };
+    samples.push(entry);
+    if (samples.length > 240) samples.shift();
+  }
+  function readFrame() {
+    for (const field of fields) {
+      if (needsFrame.delete(field) || lastFrame.get(field) !== field.value) {
+        lastFrame.set(field, field.value);
+        sample(field, "frame", null);
+      }
+    }
+    if (performance.now() < until) {
+      frame = requestAnimationFrame(readFrame);
+    } else {
+      frame = 0;
+      for (const field of fields) sample(field, "settled", null);
+      view.textContent = samples.map(item => JSON.stringify(item)).join("\n");
+    }
+  }
+  function scheduleFrames() {
+    until = performance.now() + 250;
+    if (!frame) frame = requestAnimationFrame(readFrame);
+  }
+  // Only positions from the fixed dummy corpus. IMEs may report key as "Process".
+  const testPositions = new Set(["KeyX", "KeyP", "KeyG", "KeyO", "KeyQ", "KeyH", "KeyK",
+    "KeyT", "KeyJ", "KeyE", "KeyR", "Period"]);
+  for (const field of fields) {
+    field.addEventListener("keydown", event => {
+      if (!event.isTrusted || !testPositions.has(event.code)) return;
+      sample(field, "physical-keydown", null, { code: event.code, shift: event.shiftKey });
+      needsFrame.add(field);
+      scheduleFrames();
+    });
+    for (const kind of ["compositionstart", "compositionupdate", "compositionend", "beforeinput", "input", "blur"]) {
+      field.addEventListener(kind, event => {
+        sample(field, kind, event.data ?? null);
+        scheduleFrames();
+      });
+    }
+  }
+</script>
+</html>

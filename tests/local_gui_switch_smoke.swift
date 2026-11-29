@@ -89,6 +89,7 @@ private final class Trial {
         inputs = Inputs(start: start, pair: pair)
         state = StateManager(inputSourceManager: inputs, uptimeNanoseconds: { [clock] in ns(clock.elapsedMs) },
                              waitForNextPoll: { [clock] in await clock.wait() })
+        state.secureInputEnabled = { false }
         state.localSwitchFieldIsFocused = { true }
         inputs.issued = { [weak self] phase in
             guard let self else { return }
@@ -510,6 +511,14 @@ private enum LocalGUISwitchSmoke {
     }
 
     private static func interruption() async {
+        let secure = Trial(abc)
+        var isSecure = false
+        secure.state.secureInputEnabled = { isSecure }
+        secure.clock.onTick = { ms in if ms == 10 { isSecure = true } }
+        secure.press(store)
+        await secure.finish()
+        precondition(secure.phases == ["Control↓", "Control↑"] && secure.inputs.recoveryCalls == 0)
+
         let delayed = Trial(abc)
         delayed.onPhase = { [unowned delayed] phase in
             if phase == "Space↑" { delayed.inputs.selected = korean }

@@ -219,6 +219,7 @@ build/tests/update_installer_smoke
 
 # ── Script-level guardrails ───────────────────────────────────────────────────
 python3 tests/check_window_ime_cases.py
+python3 -B tests/test_ime_frames.py
 bash tests/update_zip_smoke.sh
 bash scripts/check-version-consistency.sh
 bash scripts/check-release-workflow.sh

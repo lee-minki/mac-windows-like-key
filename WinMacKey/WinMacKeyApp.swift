@@ -259,6 +259,7 @@ class AppState: ObservableObject {
             self?.keyInterceptor.completeInputSourceCommitWindow()
         }
         keyInterceptor.localShortcutHoldsControl = { [weak self] in self?.stateManager.localShortcutHoldsControl == true }
+        stateManager.onSecureInputInterruption = { [weak self] in self?.keyInterceptor.cancelForSecureInput() }
         keyInterceptor.onLocalSwitchBufferTimeout = { [weak self] in
             self?.stateManager.cancelPendingInputSourceVerification()
         }
