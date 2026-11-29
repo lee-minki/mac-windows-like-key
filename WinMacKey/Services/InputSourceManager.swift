@@ -220,12 +220,14 @@ class InputSourceManager {
 
     // The requesting editor was verified before this call. Recheck the source
     // at the write since the user or another client can still change it.
-    func selectABCIfKoreanIsCurrent() -> Bool {
-        let query = [kTISPropertyInputSourceID as String: "com.apple.keylayout.ABC"]
+    func selectConfiguredSource(_ target: String, ifCurrent original: String) -> Bool {
+        let pair: Set<String> = ["com.apple.keylayout.ABC", "com.apple.inputmethod.Korean.2SetKorean"]
+        guard Set([original, target]) == pair, Set([source1ID, source2ID]) == pair else { return false }
+        let query = [kTISPropertyInputSourceID as String: target]
         guard let sources = TISCreateInputSourceList(query as CFDictionary, false)?.takeRetainedValue() as? [TISInputSource],
-              sources.count == 1, let abc = sources.first,
-              currentSourceID() == "com.apple.inputmethod.Korean.2SetKorean" else { return false }
-        return TISSelectInputSource(abc) == noErr
+              sources.count == 1, let source = sources.first,
+              currentSourceID() == original else { return false }
+        return TISSelectInputSource(source) == noErr
     }
 
     @discardableResult

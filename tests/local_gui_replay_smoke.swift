@@ -32,7 +32,7 @@ enum Probe {
                 original = nil
             }
         }
-        var isMusicSearchField: Bool { Probe.bundle == "com.apple.Music" && original == "search" }
+        func isSearchField(in bundle: String) -> Bool { Probe.bundle == bundle && original == "search" }
         func ownsSameField(as other: Self) -> Bool {
             original != nil && original == other.original
         }
@@ -238,6 +238,45 @@ enum Probe {
             precondition(music.inputs.exactABCWrites == (allowed ? 1 : 0) &&
                          out.allSatisfy { $0.language == (allowed ? "A" : "K") })
         }
+        for start in ["A", "K"] {
+            for editor in ["search", "other"] {
+                let f = Fixture(start, "com.apple.AppStore")
+                field = editor
+                f.inputs.ignoreChord = true
+                tap(f.app, kVK_F16)
+                tap(f.app, kVK_ANSI_R)
+                waitUntil { out.count == 2 && !f.state.hasPendingInputSourceVerification }
+                let expected = editor == "search" ? (start == "A" ? "K" : "A") : start
+                precondition(f.inputs.requests == 1 && f.inputs.toggles == 1 &&
+                             out.allSatisfy { $0.language == expected } && f.completed == (editor == "search" ? 1 : 0))
+            }
+        }
+        let overrides: [(Int, CGEventFlags)] = [(kVK_Space, .maskControl), (kVK_ANSI_L, .maskCommand), (kVK_Tab, [])]
+        for (code, flags) in overrides {
+            let overridden = Fixture("A", "com.apple.AppStore")
+            field = "search"
+            overridden.inputs.ignoreChord = true
+            tap(overridden.app, kVK_F16)
+            waitUntil { overridden.inputs.toggles == 1 && !overridden.inputs.controlHeld }
+            // These flags describe a separate physical shortcut, arriving after
+            // all four WinMacKey edges, while the selector is still pending.
+            for down in [true, false] {
+                let event = CGEvent(keyboardEventSource: isolated, virtualKey: CGKeyCode(code), keyDown: down)!
+                event.flags = flags
+                overridden.app.feed(event)
+            }
+            waitUntil { out.count == 2 && !overridden.state.hasPendingInputSourceVerification }
+            precondition(overridden.completed == 0 && language == "A")
+        }
+        let menu = Fixture("A", "com.apple.AppStore")
+        field = "search"
+        menu.inputs.ignoreChord = true
+        tap(menu.app, kVK_F16)
+        tap(menu.app, kVK_ANSI_R)
+        waitUntil { menu.inputs.toggles == 1 && !menu.inputs.controlHeld }
+        click(menu.app)
+        waitUntil { out.count == 2 && !menu.state.hasPendingInputSourceVerification }
+        precondition(menu.completed == 0 && language == "A")
         let slow = Fixture("A", "com.apple.AppStore")
         delayFieldRead = true
         tap(slow.app, kVK_F16)
@@ -481,6 +520,7 @@ enum Probe {
 
 private final class Inputs: InputSourceManager {
     var controlHeld = false
+    var ignoreChord = false
     var rollBackNextEnglish = false
     var exactABCWrites = 0
     var requests = 0
@@ -500,17 +540,20 @@ private final class Inputs: InputSourceManager {
         return LocalInputShortcut { edge in
             if case .controlDown = edge { self.controlHeld = true }
             if case .controlUp = edge { self.controlHeld = false }
-            if case .spaceDown = edge { self.toggles += 1; Probe.language = Probe.language == "A" ? "K" : "A" }
+            if case .spaceDown = edge {
+                self.toggles += 1
+                if !self.ignoreChord { Probe.language = Probe.language == "A" ? "K" : "A" }
+            }
             if case .controlUp = edge, self.rollBackNextEnglish {
                 self.rollBackNextEnglish = false
                 Probe.language = "K"
             }
         }
     }
-    override func selectABCIfKoreanIsCurrent() -> Bool {
-        guard Probe.language == "K" else { return false }
-        exactABCWrites += 1
-        Probe.language = "A"
+    override func selectConfiguredSource(_ target: String, ifCurrent original: String) -> Bool {
+        guard original == currentSourceID(), [source1ID, source2ID].contains(target) else { return false }
+        if target == source1ID { exactABCWrites += 1 }
+        Probe.language = target == source1ID ? "A" : "K"
         return true
     }
     override func toggleDirectly() -> Bool { fatalError("unexpected TIS selection") }
@@ -548,8 +591,8 @@ private final class Fixture {
         }
         state.localFocusWaitNanos = { [weak self] in self?.app.localFocusWaitNanos ?? 80_000_000 }
         state.localSwitchFieldIsFocused = { [weak self] in self?.app.localBufferIsStillFocused() }
-        state.prepareMusicSearchEnglishRecovery = { [weak self] in self?.app.prepareLocalEnglishRecovery(requireMusicSearch: true) == true }
-        state.prepareEnglishRecovery = { [weak self] in self?.app.prepareLocalEnglishRecovery() == true }
+        state.prepareSearchRecovery = { [weak self] bundle in self?.app.prepareLocalSourceRecovery(searchIn: bundle) == true }
+        state.prepareEnglishRecovery = { [weak self] in self?.app.prepareLocalSourceRecovery() == true }
         app.localShortcutHoldsControl = { [weak self] in self?.state.localShortcutHoldsControl == true }
         app.onLocalSwitchBufferTimeout = { [weak self] in self?.state.cancelPendingInputSourceVerification() }
         app.onInputSourceToggle = { [unowned self] in

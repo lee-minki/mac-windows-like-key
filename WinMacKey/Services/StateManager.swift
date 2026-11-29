@@ -15,7 +15,7 @@ class StateManager: ObservableObject {
     var localFocusWaitNanos: (() -> UInt64)?
     var onLocalSwitchUnconfirmed: (() -> Void)?
     var prepareEnglishRecovery: (() -> Bool)?
-    var prepareMusicSearchEnglishRecovery: (() -> Bool)?
+    var prepareSearchRecovery: ((String) -> Bool)?
     
     /// 현재 입력 소스 표시 이름 (UI 바인딩용)
     @Published var currentSourceName: String = ""
@@ -28,16 +28,18 @@ class StateManager: ObservableObject {
     private let logger = Logger(subsystem: "com.winmackey.app", category: "StateManager")
     private var inputSourceObserver: NSObjectProtocol?
     private var inputSourcePollTask: Task<Void, Never>?
-    private enum EnglishRecovery: String {
+    private enum SourceRecovery: String {
         case chrome = "com.google.Chrome"
         case musicSearch = "com.apple.Music"
+        case appStoreSearch = "com.apple.AppStore"
     }
     private struct LocalSwitch {
         let target: String
         let original: String
         var deadline: UInt64
-        var recovery: EnglishRecovery?
+        var recovery: SourceRecovery?
         var returnedToOriginalAt: UInt64?
+        var appStoreOriginalSince: UInt64?
         let focusDeadline: UInt64?
         let beginAt: UInt64
         let isFocused: () -> Bool
@@ -142,7 +144,8 @@ class StateManager: ObservableObject {
             let source = inputSourceManager.currentSourceID()
             if source == inputSourceManager.source1ID || source == inputSourceManager.source2ID {
                 let target = source == inputSourceManager.source1ID ? inputSourceManager.source2ID : inputSourceManager.source1ID
-                let recovery = target == "com.apple.keylayout.ABC" ? EnglishRecovery(rawValue: app) : nil
+                let recovery = target == "com.apple.keylayout.ABC" || app == "com.apple.AppStore"
+                    ? SourceRecovery(rawValue: app) : nil
                 beginLocalSwitch(from: source, to: target, selectNotBefore: selectNotBefore,
                                  recovery: recovery, isFocused: isRequestFocused)
                 return
@@ -208,7 +211,7 @@ class StateManager: ObservableObject {
     }
 
     private func beginLocalSwitch(from source: String, to target: String, selectNotBefore: UInt64,
-                                  recovery: EnglishRecovery?, isFocused: @escaping () -> Bool) {
+                                  recovery: SourceRecovery?, isFocused: @escaping () -> Bool) {
         guard isFocused(), let shortcut = inputSourceManager.makeLocalInputShortcut() else {
             finishLocalSwitch(confirmed: false)
             return
@@ -245,7 +248,7 @@ class StateManager: ObservableObject {
         }
     }
 
-    private func prepareRecovery(_ recovery: EnglishRecovery, for request: LocalSwitch, at now: UInt64) -> Bool {
+    private func prepareRecovery(_ recovery: SourceRecovery, for request: LocalSwitch, at now: UInt64) -> Bool {
         switch recovery {
         case .chrome:
             return prepareEnglishRecovery?() == true
@@ -254,7 +257,12 @@ class StateManager: ObservableObject {
             // shortcut or an unidentifiable search field does not justify a write.
             guard let returned = request.returnedToOriginalAt,
                   now - returned >= Self.settleNanos else { return false }
-            return prepareMusicSearchEnglishRecovery?() == true
+            return prepareSearchRecovery?(recovery.rawValue) == true
+        case .appStoreSearch:
+            // A complete chord can leave the newly focused search in its old
+            // language. Require repeated positive reads of that exact source.
+            guard let since = request.appStoreOriginalSince, now - since >= Self.settleNanos else { return false }
+            return prepareSearchRecovery?(recovery.rawValue) == true
         }
     }
 
@@ -267,19 +275,21 @@ class StateManager: ObservableObject {
         }
         let now = uptimeNanoseconds()
         guard now < request.deadline else {
-            // This chord has finished and the source is still Korean. Asking
-            // for ABC explicitly cannot toggle an already-correct source back.
-            // Only extend the buffer after its original editor is verified.
+            // Only a completed native chord can be repaired. An exact selection
+            // cannot toggle a target away if another client just reached it.
             if let recovery = request.recovery, request.acquiredFocus,
                request.shortcut.didPostSpaceDown, request.shortcut.finished,
                now - request.deadline < 15_000_000,
                inputSourceManager.currentSourceID() == request.original,
-               prepareRecovery(recovery, for: request, at: now), isCurrentVerification(generation), request.isFocused() {
+               prepareRecovery(recovery, for: request, at: now), isCurrentVerification(generation), request.isFocused(),
+               recovery != .appStoreSearch || uptimeNanoseconds() - request.deadline < 15_000_000 {
                 localSwitch?.recovery = nil
                 localSwitch?.deadline = uptimeNanoseconds() + 55_000_000
                 localSwitch?.targetSince = nil
-                if inputSourceManager.selectABCIfKoreanIsCurrent() {
-                    if recovery == .musicSearch {
+                if inputSourceManager.selectConfiguredSource(request.target, ifCurrent: request.original) {
+                    if recovery == .appStoreSearch {
+                        logger.info("App Store search kept its original source after the complete chord; selected its exact target once")
+                    } else if recovery == .musicSearch {
                         logger.info("Music search returned to Korean after ABC; requested its exact ABC target once")
                     } else {
                         logger.info("Chrome Korean-to-ABC shortcut timed out; requested its exact ABC target once")
@@ -316,6 +326,7 @@ class StateManager: ObservableObject {
             // also cannot detect focus moving to another field in the same app.
             let pendingSource = inputSourceManager.currentSourceID()
             if pendingSource == request.target {
+                if request.recovery == .appStoreSearch { localSwitch?.recovery = nil }
                 request.shortcut.cancel()
             } else if pendingSource != request.original {
                 finishLocalSwitch(confirmed: false)
@@ -325,6 +336,15 @@ class StateManager: ObservableObject {
         request.shortcut.advance(at: uptimeNanoseconds())
         guard isCurrentVerification(generation) else { return }
         let observed = inputSourceManager.currentSourceID()
+        if request.recovery == .appStoreSearch {
+            if observed != request.original {
+                // Only repair a chord with no response. Even one observation of
+                // the target (or an unknown source) vetoes a write for this tap.
+                localSwitch?.recovery = nil
+            } else if request.shortcut.didPostSpaceDown && request.shortcut.finished {
+                localSwitch?.appStoreOriginalSince = request.appStoreOriginalSince ?? now
+            }
+        }
         if observed != request.target {
             if request.recovery == .musicSearch {
                 if observed != request.original {

@@ -270,10 +270,10 @@ class AppState: ObservableObject {
             self?.keyInterceptor.localBufferIsStillFocused()
         }
         stateManager.prepareEnglishRecovery = { [weak self] in
-            self?.keyInterceptor.prepareLocalEnglishRecovery() == true
+            self?.keyInterceptor.prepareLocalSourceRecovery() == true
         }
-        stateManager.prepareMusicSearchEnglishRecovery = { [weak self] in
-            self?.keyInterceptor.prepareLocalEnglishRecovery(requireMusicSearch: true) == true
+        stateManager.prepareSearchRecovery = { [weak self] bundle in
+            self?.keyInterceptor.prepareLocalSourceRecovery(searchIn: bundle) == true
         }
         stateManager.onLocalSwitchUnconfirmed = { [weak self] in
             self?.keyInterceptor.endUnconfirmedInputSourceCommitWindow()

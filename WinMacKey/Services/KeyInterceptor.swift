@@ -229,8 +229,8 @@ class KeyInterceptor: ObservableObject {
             }
         }
 
-        var isMusicSearchField: Bool {
-            guard application.bundleIdentifier == "com.apple.Music", let element else { return false }
+        func isSearchField(in bundle: String) -> Bool {
+            guard application.bundleIdentifier == bundle, let element else { return false }
             let keys = [kAXRoleAttribute, kAXSubroleAttribute] as CFArray
             AXUIElementSetMessagingTimeout(element, 0.008)
             var result: CFArray?
@@ -764,13 +764,23 @@ class KeyInterceptor: ObservableObject {
         return focus.matches(requireIdentifiedField: true)
     }
 
-    func prepareLocalEnglishRecovery(requireMusicSearch: Bool = false) -> Bool {
-        if requireMusicSearch {
-            guard let focus = localReplayFocus, focus.isForegroundOwner, focus.isMusicSearchField else { return false }
-        }
+    func prepareLocalSourceRecovery(searchIn bundle: String? = nil) -> Bool {
         guard bufferedReplayWindow == .inputSourceCommit, let focus = localReplayFocus,
-              focus.resolved, focus.sameClickEpoch, focus.matches() == true,
-              focus.application.isActive, focus.sameClickEpoch else { return false }
+              focus.resolved, focus.isForegroundOwner, focus.sameClickEpoch else { return false }
+        if let bundle {
+            if bundle == "com.apple.AppStore" {
+                // A physical source shortcut or pending navigation may now
+                // own the field. Do not write an older selection over it.
+                guard focus.matches() == true, !bufferedKeyEvents.contains(where: { event in
+                    guard event.type == .keyDown else { return false }
+                    let code = Int(event.getIntegerValueField(.keyboardEventKeycode))
+                    return !event.flags.intersection([.maskCommand, .maskControl, .maskAlternate, .maskSecondaryFn]).isEmpty ||
+                        [kVK_Tab, kVK_Return, kVK_ANSI_KeypadEnter, kVK_Escape].contains(code)
+                }) else { return false }
+            }
+            guard focus.isSearchField(in: bundle) else { return false }
+        }
+        guard focus.matches() == true, focus.isForegroundOwner, focus.sameClickEpoch else { return false }
         scheduleBufferedReplayFlush(after: 0.070, reason: "local-switch-timeout")
         return true
     }

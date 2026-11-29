@@ -51,7 +51,8 @@ private final class Inputs: InputSourceManager {
         return LocalInputShortcut { [weak self] edge in self?.issued?(phaseName(edge)) }
     }
     override func toggleViaKeyboardShortcut() { legacyShortcuts += 1 }
-    override func selectABCIfKoreanIsCurrent() -> Bool {
+    override func selectConfiguredSource(_ target: String, ifCurrent original: String) -> Bool {
+        guard selected == original && Set([original, target]) == Set([abc, korean]) else { return false }
         recoveryCalls += 1
         return recover?() ?? false
     }
@@ -131,6 +132,7 @@ private enum LocalGUISwitchSmoke {
         await staleSourceAndRollback()
         await exactEnglishRecovery()
         await musicSearchRecovery()
+        await appStoreSearchRecovery()
         await interruption()
         otherRoutes()
         print("local_gui_switch_smoke: PASS (native chord timing, modifier cleanup, target verification, scope)")
@@ -283,7 +285,7 @@ private enum LocalGUISwitchSmoke {
                 if ms == 27 { t.inputs.selected = target }
                 if ms == 37 { t.inputs.selected = start }
             }
-            t.state.prepareMusicSearchEnglishRecovery = { true }
+            t.state.prepareSearchRecovery = { $0 == music }
             return t
         }
         for acceptsCorrection in [true, false] {
@@ -304,12 +306,12 @@ private enum LocalGUISwitchSmoke {
         }
 
         let differentField = bounced()
-        differentField.state.prepareMusicSearchEnglishRecovery = { false }
+        differentField.state.prepareSearchRecovery = { _ in false }
         let foregroundChanged = bounced()
-        foregroundChanged.state.prepareMusicSearchEnglishRecovery = { foregroundChanged.focused = false; return true }
+        foregroundChanged.state.prepareSearchRecovery = { _ in foregroundChanged.focused = false; return true }
         let reverse = bounced(abc)
         let neverSelectedABC = Trial(korean)
-        neverSelectedABC.state.prepareMusicSearchEnglishRecovery = { true }
+        neverSelectedABC.state.prepareSearchRecovery = { $0 == music }
         let unstableReturn = bounced()
         unstableReturn.clock.onTick = { [unowned unstableReturn] ms in
             if ms == 130 { unstableReturn.inputs.selected = abc }
@@ -331,6 +333,73 @@ private enum LocalGUISwitchSmoke {
         await otherApp.finish()
         precondition(otherApp.inputs.recoveryCalls == 0)
         print("PASS Music search: one exact ABC repair after observed rollback, stable target confirmation and focus/source vetoes")
+    }
+
+    private static func appStoreSearchRecovery() async {
+        for start in [abc, korean] {
+            let target = start == abc ? korean : abc
+            for writeTakesEffect in [true, false] {
+                let t = Trial(start, pair: [korean, abc])
+                t.state.prepareSearchRecovery = { $0 == store }
+                t.inputs.recover = {
+                    precondition(t.clock.elapsedMs == 150 && t.phases == completeChord && t.inputs.selected == start)
+                    if writeTakesEffect { t.inputs.selected = target }
+                    return true
+                }
+                t.press(store)
+                await t.finish()
+                precondition(t.inputs.recoveryCalls == 1 && t.inputs.localRequests == 1 && t.phases == completeChord)
+                if writeTakesEffect {
+                    precondition(t.completedAt.count == 1 && t.completedAt[0] >= 185 && t.inputs.selected == target)
+                } else {
+                    precondition(t.completedAt.isEmpty && t.unconfirmed == 1 && t.inputs.selected == start)
+                }
+            }
+        }
+
+        for start in [abc, korean] {
+            let target = start == abc ? korean : abc
+            for interruption in [target, ""] {
+                let t = Trial(start)
+                t.state.prepareSearchRecovery = { $0 == store }
+                t.clock.onTick = { ms in
+                    // Between SpaceDown and ControlUp. The original later stays
+                    // selected for much longer than the recovery dwell time.
+                    if ms == 28 { t.inputs.selected = interruption }
+                    if ms == 38 { t.inputs.selected = start }
+                }
+                t.press(store)
+                await t.finish()
+                precondition(t.phases == completeChord && t.inputs.recoveryCalls == 0 &&
+                             t.completedAt.isEmpty && t.unconfirmed == 1 && t.inputs.selected == start)
+            }
+        }
+        let otherField = Trial(abc)
+        otherField.state.prepareSearchRecovery = { _ in false }
+        let lostOwner = Trial(abc)
+        lostOwner.state.prepareSearchRecovery = { _ in lostOwner.focused = false; return true }
+        let stalledCheck = Trial(abc)
+        stalledCheck.state.prepareSearchRecovery = { _ in stalledCheck.clock.elapsedMs += 20; return true }
+        let menuChanged = Trial(abc)
+        menuChanged.state.prepareSearchRecovery = { _ in menuChanged.inputs.selected = french; return true }
+        let unstableOriginal = Trial(abc)
+        unstableOriginal.state.prepareSearchRecovery = { $0 == store }
+        unstableOriginal.clock.onTick = { ms in
+            if ms == 128 { unstableOriginal.inputs.selected = "" }
+            if ms == 132 { unstableOriginal.inputs.selected = abc }
+        }
+        let cancelledChord = Trial(abc)
+        cancelledChord.state.prepareSearchRecovery = { $0 == store }
+        cancelledChord.clock.onTick = { ms in
+            if ms == 8 { cancelledChord.inputs.selected = korean }
+            if ms == 17 { cancelledChord.inputs.selected = abc }
+        }
+        for t in [otherField, lostOwner, stalledCheck, menuChanged, unstableOriginal, cancelledChord] {
+            t.press(store)
+            await t.finish()
+            precondition(t.inputs.recoveryCalls == 0 && t.completedAt.isEmpty && t.inputs.localRequests == 1)
+        }
+        print("PASS App Store search: one exact target after four ignored edges in both directions; source changes, unknown reads, field changes and late checks veto writes")
     }
 
     private static func interruption() async {
