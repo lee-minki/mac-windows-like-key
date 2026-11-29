@@ -15,6 +15,8 @@ KeyInterceptor / HIDRemapper / PermissionService / AppState lifecycle 변경 후
 
 키코드 주입으로 전환 이후의 macOS 입력 경로를 시험할 수 있다. 내장 키보드 실키와 HID 매핑 결과는 별도로 기록한다. [이슈 #12](https://github.com/lee-minki/mac-windows-like-key/issues/12)
 
+App Store 검색칸에서 두벌식 → F16 → `Bz.`와 이미 ABC인 상태에서 그대로 `Bz.`를 치는 조건을 번갈아 비교한다. `B`만 남으면 모드가 바뀐 시점, 같은 검색칸을 다시 확인한 시점, 최종 문자열과 커서 위치를 함께 기록한다. 새 프로세스에서 첫 ABC → 두벌식 요청이 잠깐 성공했다가 ABC로 돌아오는 회차는 별도 항목으로 센다.
+
 ## 창을 여러 번 왕복한 뒤 자모가 분리되는 경우 (#6)
 
 Chrome의 실제 창 두 개에 [로컬 조합 시험 페이지](../tests/ime-window-probe.html)를 각각 연다. 파일 주소 끝에 `?window=A` 또는 `?window=B`를 붙이면 창 제목에 A와 B가 표시된다. 각 창에는 입력칸이 하나씩 있고 그 창에서 발생한 조합 시작·갱신·종료와 원문 유니코드가 표시된다. App Store와 Apple Music에서는 빈 검색칸을 사용한다.

@@ -13,6 +13,11 @@ enum Probe {
     struct Focus {
         private var original: String?
         var resolved: Bool { original != nil }
+        var replayVerificationClient: String? {
+            guard resolved, !requiresClickFocus else { return nil }
+            if bundle == "com.google.Chrome" { return "Chrome" }
+            return bundle == "com.apple.AppStore" && original == "search" ? "App Store search" : nil
+        }
         var isForegroundOwner: Bool { Probe.appActive }
         let application = Origin()
         static var clickCount: UInt64 { Probe.clicks }
@@ -237,6 +242,43 @@ enum Probe {
         }
     }
 
+    @MainActor private static func testDelayedStoreSearchReplay() {
+        for end in ["same", "return to Korean", "other field", "non-search", "secure"] {
+            let start = end == "return to Korean" ? "A" : "K"
+            let f = Fixture(start, "com.apple.AppStore")
+            field = end == "non-search" ? "a text field outside search" : "search"
+            // Model the native suggestion refresh after the first committed B.
+            // Keep the physical B keyup, Z and period in their original order.
+            afterDelivery = { code, type, via in
+                if via == "replay", type == .keyDown, code == kVK_ANSI_B {
+                    busyReplayReads(for: 610)
+                }
+            }
+            tap(f.app, kVK_F16)
+            for down in [true, false] {
+                let b = CGEvent(keyboardEventSource: isolated, virtualKey: CGKeyCode(kVK_ANSI_B), keyDown: down)!
+                b.flags = .maskShift
+                f.app.feed(b)
+            }
+            tap(f.app, kVK_ANSI_Z)
+            tap(f.app, kVK_ANSI_Period)
+            waitUntil { unavailableReplayReads >= 2 }
+            if end == "other field" { field = "replacement" }
+            if end == "secure" { secureInputEnabled = true }
+            let shouldReplay = end == "same" || end == "return to Korean"
+            if shouldReplay {
+                waitUntil { out.count == 6 }
+                precondition(out.map(\.code) == [kVK_ANSI_B, kVK_ANSI_B, kVK_ANSI_Z, kVK_ANSI_Z, kVK_ANSI_Period, kVK_ANSI_Period])
+                precondition(out[0].shifted && out[1].shifted && out.allSatisfy { $0.via == "replay" })
+                precondition(out.allSatisfy { $0.language == (start == "K" ? "A" : "K") })
+            } else {
+                RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.850))
+                precondition(out.map(\.code) == [kVK_ANSI_B, kVK_ANSI_B])
+            }
+            precondition(!f.inputs.controlHeld && f.inputs.toggles == 1)
+        }
+    }
+
     @MainActor static func main() {
         // This fixture exercises real 2–165ms run-loop deadlines. A background
         // command can otherwise get tens of milliseconds of timer coalescing.
@@ -425,6 +467,7 @@ enum Probe {
             if change == "secure" { precondition(out.last?.via == "origin") }
         }
         testDelayedChromeReplay()
+        testDelayedStoreSearchReplay()
         let secureStart = Fixture("A", "com.google.Chrome")
         secureInputEnabled = true
         tap(secureStart.app, kVK_F16)

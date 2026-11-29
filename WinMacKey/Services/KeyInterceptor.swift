@@ -115,7 +115,7 @@ class KeyInterceptor: ObservableObject {
     private var lastAppStoreClick: AppStoreClick?
     private weak var activeAppStoreClick: AppStoreClick?
     func recordPointerDown(_ type: CGEventType, at position: CGPoint, appStorePID: pid_t?, timestamp: UInt64) {
-        if waitingForChromeReplayField { abandonLocalField() }
+        if waitingForVerifiedReplayField { abandonLocalField() }
         checkLocalFieldAfterClick = localReplayFocus != nil
         activeAppStoreClick?.invalidate()
         lastAppStoreClick = nil
@@ -160,6 +160,12 @@ class KeyInterceptor: ObservableObject {
         private var element: AXUIElement?
         private var previousOutline: AXUIElement?
         private var clickedSearch: AXUIElement?
+        private var verifiedStoreSearch = false
+        var replayVerificationClient: String? {
+            guard resolved, !requiresClickFocus else { return nil }
+            if application.bundleIdentifier == "com.google.Chrome" { return "Chrome" }
+            return verifiedStoreSearch ? "App Store search" : nil
+        }
         private var click: AppStoreClick?
         var requiresClickFocus: Bool { click != nil }
         var sameClickEpoch: Bool { click?.isCurrent ?? (Self.clickCount == initialClickCount) }
@@ -252,6 +258,14 @@ class KeyInterceptor: ObservableObject {
                     element = nil
                 }
             }
+            rememberStoreSearch()
+        }
+
+        // Establish the role while AX is available. A later unavailable read
+        // never promotes an unidentified field to the longer search-field wait.
+        private mutating func rememberStoreSearch() {
+            guard resolved, !requiresClickFocus, application.bundleIdentifier == "com.apple.AppStore" else { return }
+            verifiedStoreSearch = searchFieldRejection(in: "com.apple.AppStore", timeout: 0.008) == nil
         }
 
         func searchFieldRejection(in bundle: String, timeout: Float) -> String? {
@@ -298,6 +312,7 @@ class KeyInterceptor: ObservableObject {
                 invalidated = true
                 return nil
             }
+            copy.rememberStoreSearch()
             return copy
         }
 
@@ -366,8 +381,8 @@ class KeyInterceptor: ObservableObject {
     private var initialFocusRead: InitialFocusRead?
     private var checkLocalFieldAfterClick = false
     private var pendingFocusRead = false
-    private var waitingForChromeReplayField: Bool {
-        pendingFocusRead && localReplayFocus?.application.bundleIdentifier == "com.google.Chrome"
+    private var waitingForVerifiedReplayField: Bool {
+        pendingFocusRead && localReplayFocus?.replayVerificationClient != nil
     }
     private var replayFieldDeadline: UInt64?
     private var localReplayFocus: LocalReplayFocus?
@@ -1154,7 +1169,7 @@ class KeyInterceptor: ObservableObject {
             finalEvent.flags.subtract([.maskControl, CGEventFlags(rawValue: 0x00000001)])
         }
         let newDown = finalEvent.type == .keyDown && finalEvent.getIntegerValueField(.keyboardEventAutorepeat) == 0
-        if waitingForChromeReplayField && newDown {
+        if waitingForVerifiedReplayField && newDown {
             let flags = finalEvent.flags
             let opensAnotherField = flags.contains(.maskCommand) &&
                 [kVK_ANSI_L, kVK_ANSI_F, kVK_ANSI_Grave, kVK_ANSI_W, kVK_ANSI_T,
@@ -1366,11 +1381,11 @@ class KeyInterceptor: ObservableObject {
         if let focus = localReplayFocus, !bufferedKeyEvents.isEmpty, fieldMatches == nil {
             if pendingFocusRead && focus.application.isActive { return }
             let start = DispatchTime.now().uptimeNanoseconds
-            if focus.resolved, focus.application.bundleIdentifier == "com.google.Chrome" {
+            if let client = focus.replayVerificationClient {
                 let check = focus.replayFieldCheck(timeout: 0.008)
                 fieldMatches = check.match
                 if fieldMatches != true {
-                    logger.info("Chrome buffered field at first replay: result=\(check.rawValue, privacy: .public)")
+                    logger.info("\(client, privacy: .public) buffered field at first replay: result=\(check.rawValue, privacy: .public)")
                 }
             } else {
                 fieldMatches = focus.matches()
@@ -1484,11 +1499,10 @@ class KeyInterceptor: ObservableObject {
 
     private func awaitReplayField(_ focus: LocalReplayFocus, reason: String, started: UInt64) {
         let anchored = focus.requiresClickFocus && focus.resolved
-        // During Korean composition Chrome can stop answering focused-element
-        // queries for over half a second, then expose the same accessibility
-        // object. Hold only a previously identified field's events off-thread.
-        let chrome = focus.resolved && focus.application.bundleIdentifier == "com.google.Chrome"
-        let budget: UInt64 = chrome ? 800_000_000 : (anchored ? 750_000_000 : 80_000_000)
+        // Chrome and the native App Store search can stop answering AX for
+        // over half a second after switching, then report the identical field.
+        let client = focus.replayVerificationClient
+        let budget: UInt64 = client != nil ? 800_000_000 : (anchored ? 750_000_000 : 80_000_000)
         let deadline = replayFieldDeadline ?? (started + budget)
         guard started < deadline else {
             flushBufferedKeyEvents(reason: reason, verifiedFocus: false)
@@ -1505,7 +1519,7 @@ class KeyInterceptor: ObservableObject {
                 let now = DispatchTime.now().uptimeNanoseconds
                 guard now < deadline else { break }
                 let timeout = min(0.080, Float(deadline - now) / 1_000_000_000)
-                if chrome {
+                if client != nil {
                     let check = focus.replayFieldCheck(timeout: timeout)
                     match = check.match
                     result = check.rawValue
@@ -1513,7 +1527,7 @@ class KeyInterceptor: ObservableObject {
                     match = focus.matches(timeout: timeout, requireIdentifiedField: true)
                 }
                 if match != nil { break }
-                Thread.sleep(forTimeInterval: chrome ? 0.020 : 0.006)
+                Thread.sleep(forTimeInterval: client != nil ? 0.020 : 0.006)
             }
             let lastResult = result
             let verified = match == true && DispatchTime.now().uptimeNanoseconds < deadline
@@ -1522,8 +1536,8 @@ class KeyInterceptor: ObservableObject {
                 self.pendingFocusRead = false
                 let same = verified && focus.isForegroundOwner && LocalReplayFocus.clickCount == clicks &&
                     (!anchored || focus.sameClickEpoch) && DispatchTime.now().uptimeNanoseconds < deadline
-                if chrome {
-                    self.logger.info("Chrome buffered field after retry: result=\(lastResult, privacy: .public) verified=\(same) delayMs=\((DispatchTime.now().uptimeNanoseconds - started) / 1_000_000)")
+                if let client {
+                    self.logger.info("\(client, privacy: .public) buffered field after retry: result=\(lastResult, privacy: .public) verified=\(same) delayMs=\((DispatchTime.now().uptimeNanoseconds - started) / 1_000_000)")
                 } else if anchored {
                     self.logger.info("App Store replay focus after an unavailable read: verified=\(same) delayMs=\((DispatchTime.now().uptimeNanoseconds - started) / 1_000_000)")
                 }
