@@ -267,6 +267,7 @@ class KeyInterceptor: ObservableObject {
             guard application.isActive, !application.isTerminated, let element, !requiresClickFocus || sameClickEpoch else { return false }
             let (status, current) = Self.focusedElement(pid: application.processIdentifier, timeout: timeout)
             if status == .cannotComplete { return nil }
+            if requiresClickFocus && (status == .noValue || (status == .success && current == nil)) { return nil }
             guard let current else { return false }
             return CFEqual(current, element)
         }
@@ -1125,6 +1126,7 @@ class KeyInterceptor: ObservableObject {
         var fieldMatches = verifiedFocus
         if let focus = localReplayFocus, !bufferedKeyEvents.isEmpty, fieldMatches == nil {
             if pendingFocusRead && focus.application.isActive { return }
+            let start = DispatchTime.now().uptimeNanoseconds
             fieldMatches = focus.matches()
             if fieldMatches == nil {
                 // App Store can take longer than 8ms while refreshing search
@@ -1134,14 +1136,20 @@ class KeyInterceptor: ObservableObject {
                 let windowStart = bufferedReplayStartedAt
                 let clicks = LocalReplayFocus.clickCount
                 DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-                    let same = focus.matches(timeout: 0.080) == true
+                    let anchored = focus.requiresClickFocus && focus.resolved
+                    let match = anchored ? Self.readClickedReplayFocus(focus, deadline: start + 750_000_000) : focus.matches(timeout: 0.080)
                     DispatchQueue.main.async {
                         guard let self, self.bufferedReplayStartedAt == windowStart,
                               self.localReplayFocus != nil else { return }
                         self.pendingFocusRead = false
-                        let sameContext = same && focus.application.isActive && LocalReplayFocus.clickCount == clicks &&
-                            (!focus.requiresClickFocus || focus.sameClickEpoch)
-                        self.flushBufferedKeyEvents(reason: reason, verifiedFocus: sameContext)
+                        let sameContext = focus.application.isActive && LocalReplayFocus.clickCount == clicks &&
+                            (!anchored || (focus.isForegroundOwner && focus.sameClickEpoch))
+                        if anchored {
+                            let elapsedMs = (DispatchTime.now().uptimeNanoseconds - start) / 1_000_000
+                            let result = !sameContext ? "owner changed" : match.map { $0 ? "same field" : "different field" } ?? "unavailable at deadline"
+                            self.logger.info("App Store replay focus after an unavailable read: \(result, privacy: .public) delayMs=\(elapsedMs)")
+                        }
+                        self.flushBufferedKeyEvents(reason: reason, verifiedFocus: sameContext && match == true)
                     }
                 }
                 return
@@ -1220,6 +1228,22 @@ class KeyInterceptor: ObservableObject {
         logger.info("Replayed \(events.count) buffered key events (\(activeWindow.rawValue), \(reason))")
     }
 
+    // Called off the event tap. A busy search editor keeps its queued keys only
+    // while the original App Store click and foreground PID still match.
+    private static func readClickedReplayFocus(_ focus: LocalReplayFocus, deadline: UInt64) -> Bool? {
+        repeat {
+            guard focus.sameClickEpoch, focus.isForegroundOwner else { return false }
+            let now = DispatchTime.now().uptimeNanoseconds
+            guard now < deadline else { return nil }
+            let timeout = min(Float(deadline - now) / 1_000_000_000, 0.080)
+            let match = focus.matches(timeout: timeout)
+            guard DispatchTime.now().uptimeNanoseconds < deadline else { return nil }
+            if let match { return match }
+            Thread.sleep(forTimeInterval: 0.006)
+        } while DispatchTime.now().uptimeNanoseconds < deadline
+        return nil
+    }
+
     private func finishDelayedKey(_ event: CGEvent, physicalCode: Int64) -> Bool {
         guard let owner = delayedKeys[physicalCode] else { return false }
         if event.type == .keyDown, event.getIntegerValueField(.keyboardEventAutorepeat) != 0 {
@@ -1266,7 +1290,7 @@ class KeyInterceptor: ObservableObject {
         for physical in heldPhysical.values {
             delayedKeys[physical] = DelayedKey(focus: focus, release: nil)
         }
-        logger.info("Local input buffer ended after its focused field changed")
+        logger.info("Discarded withheld input because its original field could not be verified")
     }
 
     private func cancelPendingBufferedReplay(dropBufferedEvents: Bool = false) {

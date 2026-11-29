@@ -48,6 +48,7 @@ enum Probe {
             return copy
         }
         func matches(timeout: Float = 0.008) -> Bool? {
+            if replayReadBusy() { return nil }
             if delayFieldRead && timeout < 0.08 { return nil }
             return appActive && original == currentField && (!requiresClickFocus || sameClickEpoch)
         }
@@ -66,6 +67,23 @@ enum Probe {
     static var activeUntil: DispatchTime?
     static var appActive: Bool { activeUntil.map { DispatchTime.now() < $0 } ?? true }
     static var delayFieldRead = false
+    private static let readLock = NSLock()
+    private static var busyUntil: DispatchTime = .init(uptimeNanoseconds: 0)
+    private static var failedReads = 0
+    static var unavailableReplayReads: Int { readLock.withLock { failedReads } }
+    static func busyReplayReads(for milliseconds: Int) {
+        readLock.withLock {
+            busyUntil = .now() + .milliseconds(milliseconds)
+            failedReads = 0
+        }
+    }
+    static func replayReadBusy() -> Bool {
+        readLock.withLock {
+            guard DispatchTime.now() < busyUntil else { return false }
+            failedReads += 1
+            return true
+        }
+    }
     static var field = "original"
     static var bundle = ""
     static var clickHit: String?
@@ -227,6 +245,44 @@ enum Probe {
         waitUntil { out.count == 4 }
         precondition(afterClick.inputs.toggles == 1 && afterClick.inputs.legacy == 0 &&
                      out.allSatisfy { $0.via == "replay" && $0.language == "A" })
+        // Only after the source settled and the click's exact search field was
+        // authenticated, simulate repeated AX timeouts during replay.
+        let lateReplay = Fixture("K", "com.apple.AppStore")
+        field = "outline"; clickHit = "search"
+        transition = (.now() + .milliseconds(15), "search")
+        click(lateReplay.app)
+        lateReplay.beforeReplay = { busyReplayReads(for: 165) }
+        tap(lateReplay.app, kVK_F16)
+        tap(lateReplay.app, kVK_ANSI_A)
+        waitUntil { unavailableReplayReads >= 3 }
+        tap(lateReplay.app, kVK_Space)
+        precondition(out.isEmpty, "new physical events remain queued while AX is unavailable")
+        waitUntil { out.count == 4 }
+        precondition(out.map(\.code) == [kVK_ANSI_A,kVK_ANSI_A,kVK_Space,kVK_Space] &&
+                     out.map(\.down) == [true,false,true,false] &&
+                     out.allSatisfy { $0.via == "replay" && $0.language == "A" } && lateReplay.inputs.toggles == 1)
+
+        for interruption in ["field","click","foreground","deadline"] {
+            let interrupted = Fixture("K", "com.apple.AppStore")
+            field = "outline"; clickHit = "search"
+            transition = (.now() + .milliseconds(15), "search")
+            click(interrupted.app)
+            press(interrupted.app, kVK_ANSI_J, down: true)
+            interrupted.beforeReplay = { busyReplayReads(for: interruption == "field" ? 145 : 1500) }
+            tap(interrupted.app, kVK_F16)
+            tap(interrupted.app, kVK_ANSI_A)
+            press(interrupted.app, kVK_ANSI_J, down: false)
+            waitUntil { unavailableReplayReads >= 3 }
+            switch interruption {
+            case "field": transition = nil; field = "another editor"
+            case "click": click(interrupted.app, left: false)
+            case "foreground": activeUntil = .now()
+            default: break
+            }
+            waitUntil { out.count >= 2 }
+            precondition(out.map(\.code) == [kVK_ANSI_J,kVK_ANSI_J] && out.map(\.via) == ["pass","origin"],
+                         "only the previous physical key's release can reach its original PID: \(interruption)")
+        }
         let outside = Fixture("K", "com.apple.AppStore")
         field = "outline"
         coldDelayMs = 35
@@ -355,6 +411,7 @@ private final class Fixture {
     let state: StateManager
     var completed = 0
     var beforeBind: (() -> Void)?
+    var beforeReplay: (() -> Void)?
 
     init(_ start: String, _ bundle: String) {
         Probe.language = start
@@ -365,6 +422,7 @@ private final class Fixture {
         Probe.transition = nil
         Probe.activeUntil = nil
         Probe.delayFieldRead = false
+        Probe.busyReplayReads(for: 0)
         Probe.canIdentify = true
         Probe.clicks = 0
         Probe.coldDelayMs = 0
@@ -386,6 +444,7 @@ private final class Fixture {
         }
         state.onSystemInputSourceChanged = { [weak self] in
             self?.completed += 1
+            self?.beforeReplay?()
             self?.app.completeInputSourceCommitWindow()
         }
         state.onLocalSwitchUnconfirmed = { [weak self] in self?.app.endUnconfirmedInputSourceCommitWindow() }
