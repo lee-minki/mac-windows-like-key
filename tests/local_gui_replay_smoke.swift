@@ -15,26 +15,39 @@ enum Probe {
         let application = Origin()
         static var clickCount: UInt64 { Probe.clicks }
         let initialClickCount = Self.clickCount
+        private var target: String?
+        private var captured: KeyInterceptor.AppStoreClick?
+        var sameClickEpoch: Bool { captured?.isCurrent ?? (Self.clickCount == initialClickCount) }
+        var requiresClickFocus: Bool { target != nil }
         private let readyAt: DispatchTime
         private let available: Bool
-        init(_ app: NSRunningApplication) {
+        init(_ app: NSRunningApplication, click: KeyInterceptor.AppStoreClick?) {
             available = canIdentify
             readyAt = .now() + .milliseconds(coldDelayMs)
-            original = available && coldDelayMs == 0 ? field : nil
+            original = available && coldDelayMs == 0 ? currentField : nil
+            if let click, bundle == "com.apple.AppStore", (original == "outline" || original == nil), clickHit == "search" {
+                captured = click
+                target = clickHit
+                original = nil
+            }
         }
         func ownsSameField(as other: Self) -> Bool {
             original != nil && original == other.original
         }
-        func resolving(timeout: Float) -> Self? {
+        func resolving(timeout: Float, invalidated: inout Bool) -> Self? {
             guard available, DispatchTime.now() >= readyAt,
-                  appActive, initialClickCount == Self.clickCount else { return nil }
+                  appActive, sameClickEpoch else { return nil }
             var copy = self
-            copy.original = field
+            if let target, target != currentField {
+                invalidated = currentField != "outline"
+                return nil
+            }
+            copy.original = currentField
             return copy
         }
         func matches(timeout: Float = 0.008) -> Bool? {
             if delayFieldRead && timeout < 0.08 { return nil }
-            return appActive && original == field
+            return appActive && original == currentField && (!requiresClickFocus || sameClickEpoch)
         }
     }
     struct Observed {
@@ -49,6 +62,13 @@ enum Probe {
     static var appActive = true
     static var delayFieldRead = false
     static var field = "original"
+    static var bundle = ""
+    static var clickHit: String?
+    static var transition: (when: DispatchTime, field: String)?
+    static var currentField: String {
+        if let transition, DispatchTime.now() >= transition.when { return transition.field }
+        return field
+    }
     static var language = "A"
     static var out: [Observed] = []
     private static let isolated = CGEventSource(stateID: .privateState)!
@@ -62,6 +82,13 @@ enum Probe {
         let event = CGEvent(keyboardEventSource: isolated, virtualKey: CGKeyCode(code), keyDown: down)!
         event.flags = []
         app.feed(event)
+    }
+
+    static func click(_ app: KeyInterceptor, left: Bool = true) {
+        clicks += 1
+        app.recordPointerDown(left ? .leftMouseDown : .rightMouseDown, at: CGPoint(x: 30, y: 15),
+                              appStorePID: NSRunningApplication.current.processIdentifier,
+                              timestamp: DispatchTime.now().uptimeNanoseconds)
     }
 
     static func tap(_ app: KeyInterceptor, _ code: Int) {
@@ -133,6 +160,34 @@ enum Probe {
             precondition(out.allSatisfy { $0.language == "A" && $0.via == "replay" })
             precondition(out.map(\.code) == [kVK_ANSI_R, kVK_ANSI_R, kVK_ANSI_K, kVK_ANSI_K])
         }
+        let afterClick = Fixture("K", "com.apple.AppStore")
+        field = "outline"
+        clickHit = "search"
+        transition = (.now() + .milliseconds(25), "search")
+        click(afterClick.app)
+        tap(afterClick.app, kVK_F16)
+        tap(afterClick.app, kVK_ANSI_A)
+        tap(afterClick.app, kVK_Space)
+        waitUntil { out.count == 4 }
+        precondition(afterClick.inputs.toggles == 1 && afterClick.inputs.legacy == 0 &&
+                     out.allSatisfy { $0.via == "replay" && $0.language == "A" })
+        let otherField = Fixture("K", "com.apple.AppStore")
+        field = "outline"
+        clickHit = "search"
+        transition = (.now() + .milliseconds(20), "different field")
+        click(otherField.app)
+        tap(otherField.app, kVK_F16)
+        tap(otherField.app, kVK_ANSI_A)
+        precondition(otherField.inputs.toggles == 0 && out.map(\.via) == ["pass", "pass"])
+        let otherClick = Fixture("K", "com.apple.AppStore")
+        field = "outline"
+        clickHit = "search"
+        click(otherClick.app)
+        tap(otherClick.app, kVK_F16)
+        click(otherClick.app, left: false)
+        field = "different field"
+        tap(otherClick.app, kVK_ANSI_A)
+        precondition(otherClick.inputs.toggles == 0 && out.map(\.via) == ["pass", "pass"])
         let moved = Fixture("K", "com.apple.AppStore")
         coldDelayMs = 35
         tap(moved.app, kVK_F16)
@@ -204,6 +259,9 @@ private final class Fixture {
         Probe.language = start
         Probe.out = []
         Probe.field = "original"
+        Probe.bundle = bundle
+        Probe.clickHit = nil
+        Probe.transition = nil
         Probe.appActive = true
         Probe.delayFieldRead = false
         Probe.canIdentify = true

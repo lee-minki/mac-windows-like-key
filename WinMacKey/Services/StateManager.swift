@@ -33,6 +33,7 @@ class StateManager: ObservableObject {
         let beginAt: UInt64
         let isFocused: () -> Bool
         let shortcut: LocalInputShortcut
+        var acquiredFocus = false
         var targetSince: UInt64?
     }
     private var localSwitch: LocalSwitch?
@@ -247,7 +248,7 @@ class StateManager: ObservableObject {
         if !request.shortcut.hasSentSpace {
             if request.shortcut.willPressKey(at: now), let fieldIsFocused = localSwitchFieldIsFocused {
                 guard let focused = fieldIsFocused() else {
-                    if let deadline = request.focusDeadline, now >= deadline {
+                    if !request.acquiredFocus, let deadline = request.focusDeadline, now >= deadline {
                         logger.warning("Local switch cancelled at initial AX focus deadline")
                         finishLocalSwitch(confirmed: false)
                     }
@@ -258,6 +259,7 @@ class StateManager: ObservableObject {
                     finishLocalSwitch(confirmed: false)
                     return
                 }
+                localSwitch?.acquiredFocus = true
             }
             // A source selected from the menu during the lead-in must not be
             // toggled away by our still-pending Space. Foreground PID alone

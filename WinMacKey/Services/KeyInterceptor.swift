@@ -96,12 +96,47 @@ class KeyInterceptor: ObservableObject {
     private(set) var localSwitchNotBefore: UInt64 = 0
     // Hold only the focused accessibility object, never its value, selection
     // or title. A changed object can be another field in the very same window.
+    // Keep only the last App Store click for a short handoff. The pointer may
+    // move before F16. A later mouse-down invalidates even an in-flight worker.
+    final class AppStoreClick {
+        let position: CGPoint
+        let pid: pid_t
+        let timestamp: UInt64
+        private let lock = NSLock()
+        private var valid = true
+        var isCurrent: Bool { lock.withLock { valid } }
+        func invalidate() { lock.withLock { valid = false } }
+        init(position: CGPoint, pid: pid_t, timestamp: UInt64) {
+            self.position = position
+            self.pid = pid
+            self.timestamp = timestamp
+        }
+    }
+    private var lastAppStoreClick: AppStoreClick?
+    private weak var activeAppStoreClick: AppStoreClick?
+    func recordPointerDown(_ type: CGEventType, at position: CGPoint, appStorePID: pid_t?, timestamp: UInt64) {
+        activeAppStoreClick?.invalidate()
+        lastAppStoreClick = nil
+        guard type == .leftMouseDown, let pid = appStorePID else { return }
+        let click = AppStoreClick(position: position, pid: pid, timestamp: timestamp)
+        lastAppStoreClick = click
+        activeAppStoreClick = click
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.120) { [weak self, weak click] in
+            if self?.lastAppStoreClick === click { self?.lastAppStoreClick = nil }
+        }
+    }
+
     #if WINMACKEY_LOCAL_GUI_REPLAY_TEST
     private typealias LocalReplayFocus = Probe.Focus
     #else
     private struct LocalReplayFocus {
         let application: NSRunningApplication
         private var element: AXUIElement?
+        private var previousOutline: AXUIElement?
+        private var clickedSearch: AXUIElement?
+        private var click: AppStoreClick?
+        var requiresClickFocus: Bool { click != nil }
+        var sameClickEpoch: Bool { click?.isCurrent ?? (Self.clickCount == initialClickCount) }
         var resolved: Bool { element != nil }
         let initialClickCount: UInt64
 
@@ -109,6 +144,59 @@ class KeyInterceptor: ObservableObject {
             [.leftMouseDown, .rightMouseDown, .otherMouseDown].reduce(0) {
                 $0 + UInt64(CGEventSource.counterForEventType(.hidSystemState, eventType: $1))
             }
+        }
+
+        private static func attribute(_ name: CFString, of element: AXUIElement) -> CFTypeRef? {
+            AXUIElementSetMessagingTimeout(element, 0.008)
+            var value: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(element, name, &value) == .success else { return nil }
+            return value
+        }
+
+        private static func searchField(_ element: AXUIElement, contains point: CGPoint) -> Bool? {
+            AXUIElementSetMessagingTimeout(element, 0.008)
+            let keys = [kAXRoleAttribute, kAXSubroleAttribute, kAXPositionAttribute, kAXSizeAttribute] as CFArray
+            var values: CFArray?
+            guard AXUIElementCopyMultipleAttributeValues(element, keys, [], &values) == .success,
+                  let result = values as? [AnyObject], result.count == 4,
+                  let role = result[0] as? String else { return nil }
+            guard role == kAXTextFieldRole, result[1] as? String == kAXSearchFieldSubrole else { return false }
+            guard CFGetTypeID(result[2]) == AXValueGetTypeID(), CFGetTypeID(result[3]) == AXValueGetTypeID() else { return nil }
+            var origin = CGPoint.zero, size = CGSize.zero
+            guard AXValueGetValue(unsafeDowncast(result[2], to: AXValue.self), .cgPoint, &origin),
+                  AXValueGetValue(unsafeDowncast(result[3], to: AXValue.self), .cgSize, &size) else { return nil }
+            return CGRect(origin: origin, size: size).contains(point)
+        }
+
+        private static func clickedSearchField(_ click: AppStoreClick, deadline: UInt64) -> AXUIElement? {
+            let root = AXUIElementCreateApplication(click.pid)
+            AXUIElementSetMessagingTimeout(root, 0.008)
+            var value: AXUIElement?
+            guard AXUIElementCopyElementAtPosition(root, Float(click.position.x), Float(click.position.y), &value) == .success,
+                  let hit = value else { return nil }
+            var pid: pid_t = 0
+            guard AXUIElementGetPid(hit, &pid) == .success, pid == click.pid else { return nil }
+            guard let direct = searchField(hit, contains: click.position) else { return nil }
+            if direct { return hit }
+            guard attribute(kAXRoleAttribute as CFString, of: hit) as? String == kAXSplitGroupRole else { return nil }
+            // App Store returns the split group for this point. Its search box
+            // is a direct child. Require exactly one matching field in this group.
+            var childCount = 0
+            guard AXUIElementGetAttributeValueCount(hit, kAXChildrenAttribute as CFString, &childCount) == .success,
+                  (1...8).contains(childCount) else { return nil }
+            var list: CFArray?
+            guard AXUIElementCopyAttributeValues(hit, kAXChildrenAttribute as CFString, 0, childCount, &list) == .success,
+                  let children = list as? [AXUIElement] else { return nil }
+            var search: AXUIElement?
+            for child in children {
+                guard click.isCurrent, DispatchTime.now().uptimeNanoseconds < deadline else { return nil }
+                guard let contains = searchField(child, contains: click.position) else { return nil }
+                if contains {
+                    guard search == nil else { return nil }
+                    search = child
+                }
+            }
+            return search
         }
 
         static func focusedElement(pid: pid_t, timeout: Float) -> (AXError, AXUIElement?) {
@@ -122,10 +210,16 @@ class KeyInterceptor: ObservableObject {
             return (status, unsafeDowncast(value, to: AXUIElement.self))
         }
 
-        init(_ application: NSRunningApplication) {
+        init(_ application: NSRunningApplication, click: AppStoreClick?) {
             self.application = application
             initialClickCount = Self.clickCount
             element = Self.focusedElement(pid: application.processIdentifier, timeout: 0.008).1
+            if let click, click.pid == application.processIdentifier, application.bundleIdentifier == "com.apple.AppStore",
+               element == nil || element.flatMap({ Self.attribute(kAXRoleAttribute as CFString, of: $0) }) as? String == kAXOutlineRole {
+                previousOutline = element
+                self.click = click
+                element = nil // The old outline cannot own keystrokes intended for this click.
+            }
         }
 
         func ownsSameField(as other: Self) -> Bool {
@@ -134,16 +228,31 @@ class KeyInterceptor: ObservableObject {
             return CFEqual(element, otherElement)
         }
 
-        func resolving(timeout: Float) -> Self? {
-            guard application.isActive, Self.clickCount == initialClickCount else { return nil }
+        mutating func resolving(timeout: Float, invalidated: inout Bool) -> Self? {
+            guard application.isActive, sameClickEpoch else { invalidated = true; return nil }
+            let deadline = DispatchTime.now().uptimeNanoseconds + UInt64(Double(timeout) * 1_000_000_000)
+            if let click, clickedSearch == nil {
+                guard let hit = Self.clickedSearchField(click, deadline: deadline) else { return nil }
+                clickedSearch = hit
+            }
+            let now = DispatchTime.now().uptimeNanoseconds
+            guard now < deadline else { return nil }
             var copy = self
-            copy.element = Self.focusedElement(pid: application.processIdentifier, timeout: timeout).1
-            guard copy.resolved, application.isActive, Self.clickCount == initialClickCount else { return nil }
+            copy.element = Self.focusedElement(pid: application.processIdentifier, timeout: Float(deadline - now) / 1_000_000_000).1
+            guard let current = copy.element, application.isActive, sameClickEpoch else { return nil }
+            if let clickedSearch, !CFEqual(clickedSearch, current) {
+                if let previousOutline {
+                    invalidated = !CFEqual(previousOutline, current)
+                } else {
+                    invalidated = Self.attribute(kAXRoleAttribute as CFString, of: current) as? String != kAXOutlineRole
+                }
+                return nil
+            }
             return copy
         }
 
         func matches(timeout: Float = 0.008) -> Bool? {
-            guard application.isActive, !application.isTerminated, let element else { return false }
+            guard application.isActive, !application.isTerminated, let element, !requiresClickFocus || sameClickEpoch else { return false }
             let (status, current) = Self.focusedElement(pid: application.processIdentifier, timeout: timeout)
             if status == .cannotComplete { return nil }
             guard let current else { return false }
@@ -162,14 +271,17 @@ class KeyInterceptor: ObservableObject {
             DispatchQueue.global(qos: .userInitiated).async { [self] in
                 defer { group.leave() }
                 let deadline = DispatchTime.now().uptimeNanoseconds + 80_000_000
-                while focus.application.isActive && LocalReplayFocus.clickCount == focus.initialClickCount {
+                var focus = focus
+                while focus.application.isActive && focus.sameClickEpoch {
                     let now = DispatchTime.now().uptimeNanoseconds
                     guard now < deadline else { break }
                     let remaining = Float(deadline - now) / 1_000_000_000
-                    if let match = focus.resolving(timeout: remaining) {
+                    var invalidated = false
+                    if let match = focus.resolving(timeout: remaining, invalidated: &invalidated) {
                         result = match
                         break
                     }
+                    if invalidated { break }
                     Thread.sleep(forTimeInterval: 0.004)
                 }
             }
@@ -428,7 +540,9 @@ class KeyInterceptor: ObservableObject {
         
         let eventMask: CGEventMask = {
             var mask: CGEventMask = (1 << CGEventType.keyDown.rawValue) |
-                (1 << CGEventType.keyUp.rawValue) | (1 << CGEventType.scrollWheel.rawValue)
+                (1 << CGEventType.keyUp.rawValue) | (1 << CGEventType.scrollWheel.rawValue) |
+                (1 << CGEventType.leftMouseDown.rawValue) | (1 << CGEventType.rightMouseDown.rawValue) |
+                (1 << CGEventType.otherMouseDown.rawValue)
             if needsFlagsChangedProcessing {
                 mask |= (1 << CGEventType.flagsChanged.rawValue)
             }
@@ -566,7 +680,11 @@ class KeyInterceptor: ObservableObject {
     func bindLocalInputBuffer(to application: NSRunningApplication?) -> Bool {
         guard bufferedReplayWindow == .inputSourceCommit,
               let application else { return false }
-        let focus = LocalReplayFocus(application)
+        let now = DispatchTime.now().uptimeNanoseconds
+        let click = lastAppStoreClick.flatMap {
+            $0.isCurrent && now >= $0.timestamp && now - $0.timestamp < 120_000_000 ? $0 : nil
+        }
+        let focus = LocalReplayFocus(application, click: click)
         localReplayFocus = focus
         initialFocusRead = focus.resolved ? nil : InitialFocusRead(focus: focus)
         // The normal 150ms chord budget starts after up to 80ms of cold AX lookup.
@@ -577,7 +695,7 @@ class KeyInterceptor: ObservableObject {
     func localBufferIsStillFocused() -> Bool? {
         guard let focus = localReplayFocus, focus.application.isActive else { return false }
         if !focus.resolved {
-            guard LocalReplayFocus.clickCount == focus.initialClickCount else { return false }
+            guard focus.sameClickEpoch else { return false }
             guard let resolved = initialFocusRead?.resolved(within: .nanoseconds(0)) else { return nil }
             localReplayFocus = resolved
             initialFocusRead = nil
@@ -585,7 +703,11 @@ class KeyInterceptor: ObservableObject {
         }
         // While the keyboard is held, no buffered navigation key has reached
         // the app. A pointer action may already have moved the insertion point.
-        return LocalReplayFocus.clickCount == focus.initialClickCount || focus.matches() == true
+        if focus.requiresClickFocus {
+            guard focus.sameClickEpoch else { return false }
+            return focus.matches()
+        }
+        return focus.sameClickEpoch || focus.matches() == true
     }
 
     func cancelLocalInputBufferIfAppChanged() {
@@ -652,6 +774,17 @@ class KeyInterceptor: ObservableObject {
         }
 
         guard let interceptor = shared else {
+            return Unmanaged.passUnretained(event)
+        }
+
+        if type == .leftMouseDown || type == .rightMouseDown || type == .otherMouseDown {
+            var pid: pid_t?
+            if type == .leftMouseDown, let app = NSWorkspace.shared.frontmostApplication,
+               app.bundleIdentifier == "com.apple.AppStore" {
+                let target = event.getIntegerValueField(.eventTargetUnixProcessID)
+                if target == 0 || target == Int64(app.processIdentifier) { pid = app.processIdentifier }
+            }
+            interceptor.recordPointerDown(type, at: event.location, appStorePID: pid, timestamp: event.timestamp)
             return Unmanaged.passUnretained(event)
         }
 
@@ -754,13 +887,13 @@ class KeyInterceptor: ObservableObject {
             // the app still cannot identify its field, let the physical input
             // through in order. No synthetic modifier was pressed while cold.
             if let resolved = initialFocusRead?.resolved(within: .milliseconds(80)),
-               resolved.application.isActive, LocalReplayFocus.clickCount == focus.initialClickCount {
+               resolved.application.isActive, focus.sameClickEpoch {
                 localReplayFocus = resolved
                 initialFocusRead = nil
             } else {
                 let reason: String
                 if !focus.application.isActive { reason = "foreground PID changed" }
-                else if LocalReplayFocus.clickCount != focus.initialClickCount { reason = "pointer changed" }
+                else if !focus.sameClickEpoch { reason = "pointer changed" }
                 else { reason = "AX field unavailable at first key deadline" }
                 logger.warning("Local switch cancelled before buffering first physical key: \(reason, privacy: .public)")
                 onLocalSwitchBufferTimeout?()
@@ -933,7 +1066,8 @@ class KeyInterceptor: ObservableObject {
                         guard let self, self.bufferedReplayStartedAt == windowStart,
                               self.localReplayFocus != nil else { return }
                         self.pendingFocusRead = false
-                        let sameContext = same && focus.application.isActive && LocalReplayFocus.clickCount == clicks
+                        let sameContext = same && focus.application.isActive && LocalReplayFocus.clickCount == clicks &&
+                            (!focus.requiresClickFocus || focus.sameClickEpoch)
                         self.flushBufferedKeyEvents(reason: reason, verifiedFocus: sameContext)
                     }
                 }
@@ -962,7 +1096,8 @@ class KeyInterceptor: ObservableObject {
             if let focus {
                 let code = Int(event.getIntegerValueField(.keyboardEventKeycode))
                 let boundary = event.type == .keyDown && code == triggerKeyCode
-                if !focus.application.isActive || (checkFieldAfterCommand && focus.matches() != true) {
+                if !focus.application.isActive || (focus.requiresClickFocus && !focus.sameClickEpoch) ||
+                   (checkFieldAfterCommand && focus.matches() != true) {
                     releaseOnlyPreviouslyDeliveredKeys(events[i...], in: focus)
                     return
                 }
