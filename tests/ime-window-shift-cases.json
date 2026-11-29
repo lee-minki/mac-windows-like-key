@@ -1,0 +1,38 @@
+[
+  {
+    "mode": "shift-up-space-F16",
+    "lang": "ko",
+    "first": "해봐",
+    "keys": "goqhk",
+    "mark": "!",
+    "second": "aB.",
+    "nextKeys": "aB."
+  },
+  {
+    "mode": "shift-held-space-F16",
+    "lang": "en",
+    "first": "Go",
+    "keys": "Go",
+    "mark": "?",
+    "second": "값을 읽고 해봐.",
+    "nextKeys": "rkqtdmf dlfrrh goqhk."
+  },
+  {
+    "mode": "space-held-F16-first-letter",
+    "lang": "ko",
+    "first": "짧은 답",
+    "keys": "Wkfqdms ekq",
+    "mark": "!",
+    "second": "Go_2#4.",
+    "nextKeys": "Go_2#4."
+  },
+  {
+    "mode": "bare-shift-up-space-F16",
+    "lang": "en",
+    "first": "Ab_2",
+    "keys": "Ab_2",
+    "mark": "",
+    "second": "테.해봐.",
+    "nextKeys": "xp.goqhk."
+  }
+]

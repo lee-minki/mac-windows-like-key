@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="ko">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<title>창 전환 한글 조합 시험</title>
+<style>
+  :root { color-scheme: light dark; font: 16px/1.5 system-ui, sans-serif; }
+  main { max-width: 42rem; margin: 1rem auto; padding: 0 1rem; }
+  textarea { width: 100%; box-sizing: border-box; font: 1.4rem/1.5 system-ui, sans-serif; }
+  pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+</style>
+<main>
+  <h1 id="label"></h1>
+  <p>두벌식에서 X, P를 눌러 ‘테’를 입력하세요. 마침표로 조합을 확정한 뒤 다른 창을 거쳐 다시 이 칸에서 반복하세요.</p>
+  <label for="field">시험 입력</label>
+  <textarea id="field" rows="4" autofocus spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off"></textarea>
+  <h2>현재 문자열의 유니코드</h2>
+  <pre id="scalars">빈 칸</pre>
+  <h2>이 창의 최근 포커스와 조합 이벤트</h2>
+  <pre id="events"></pre>
+</main>
+<script>
+  const filename = location.pathname.split("/").pop();
+  const requested = new URLSearchParams(location.search).get("window");
+  const label = requested === "B" || (!requested && filename === "B.html") ? "B" : "A";
+  document.title = "WMK isolated " + label;
+  document.getElementById("label").textContent = "한글 조합 시험 · 창 " + label;
+  const field = document.getElementById("field");
+  const events = document.getElementById("events");
+  const scalars = document.getElementById("scalars");
+  const history = [];
+
+  function codepoints(text) {
+    return Array.from(text, char => "U+" + char.codePointAt(0).toString(16).toUpperCase().padStart(4, "0")).join(" ");
+  }
+  function record(event) {
+    if (!event.isTrusted) return;
+    const state = codepoints(field.value);
+    const detail = event.type.startsWith("composition") ? codepoints(event.data || "") : "";
+    history.push([Math.round(performance.now()) + "ms", event.type, detail].filter(Boolean).join(" "));
+    if (history.length > 40) history.shift();
+    scalars.textContent = state || "빈 칸";
+    events.textContent = history.join("\n");
+  }
+  for (const type of ["focus", "blur", "compositionstart", "compositionupdate", "compositionend", "input"]) {
+    field.addEventListener(type, record);
+  }
+</script>
+</html>

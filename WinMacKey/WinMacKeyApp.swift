@@ -258,6 +258,7 @@ class AppState: ObservableObject {
         stateManager.onSystemInputSourceChanged = { [weak self] in
             self?.keyInterceptor.completeInputSourceCommitWindow()
         }
+        keyInterceptor.localShortcutHoldsControl = { [weak self] in self?.stateManager.localShortcutHoldsControl == true }
         keyInterceptor.onLocalSwitchBufferTimeout = { [weak self] in
             self?.stateManager.cancelPendingInputSourceVerification()
         }
@@ -270,6 +271,9 @@ class AppState: ObservableObject {
         }
         stateManager.prepareEnglishRecovery = { [weak self] in
             self?.keyInterceptor.prepareLocalEnglishRecovery() == true
+        }
+        stateManager.prepareMusicSearchEnglishRecovery = { [weak self] in
+            self?.keyInterceptor.prepareLocalEnglishRecovery(requireMusicSearch: true) == true
         }
         stateManager.onLocalSwitchUnconfirmed = { [weak self] in
             self?.keyInterceptor.endUnconfirmedInputSourceCommitWindow()

@@ -130,6 +130,7 @@ private enum LocalGUISwitchSmoke {
         await bothDirections()
         await staleSourceAndRollback()
         await exactEnglishRecovery()
+        await musicSearchRecovery()
         await interruption()
         otherRoutes()
         print("local_gui_switch_smoke: PASS (native chord timing, modifier cleanup, target verification, scope)")
@@ -272,6 +273,66 @@ private enum LocalGUISwitchSmoke {
         precondition(veto.inputs.recoveryCalls == 0)
     }
 
+    private static func musicSearchRecovery() async {
+        // Reproduce the observed Music trace: ABC for 10ms after Ctrl+Space,
+        // then Korean for the rest of the verification window.
+        func bounced(_ start: String = korean) -> Trial {
+            let t = Trial(start)
+            let target = start == korean ? abc : korean
+            t.clock.onTick = { [unowned t] ms in
+                if ms == 27 { t.inputs.selected = target }
+                if ms == 37 { t.inputs.selected = start }
+            }
+            t.state.prepareMusicSearchEnglishRecovery = { true }
+            return t
+        }
+        for acceptsCorrection in [true, false] {
+            let t = bounced()
+            t.inputs.recover = {
+                precondition(t.phases == completeChord && t.clock.elapsedMs == 150 && t.inputs.selected == korean)
+                if acceptsCorrection { t.inputs.selected = abc }
+                return true
+            }
+            t.press(music)
+            await t.finish()
+            precondition(t.inputs.recoveryCalls == 1 && t.phases == completeChord)
+            if acceptsCorrection {
+                precondition(t.completedAt.count == 1 && t.completedAt[0] >= 185 && t.inputs.selected == abc)
+            } else {
+                precondition(t.unconfirmed == 1 && t.inputs.selected == korean)
+            }
+        }
+
+        let differentField = bounced()
+        differentField.state.prepareMusicSearchEnglishRecovery = { false }
+        let foregroundChanged = bounced()
+        foregroundChanged.state.prepareMusicSearchEnglishRecovery = { foregroundChanged.focused = false; return true }
+        let reverse = bounced(abc)
+        let neverSelectedABC = Trial(korean)
+        neverSelectedABC.state.prepareMusicSearchEnglishRecovery = { true }
+        let unstableReturn = bounced()
+        unstableReturn.clock.onTick = { [unowned unstableReturn] ms in
+            if ms == 130 { unstableReturn.inputs.selected = abc }
+            if ms == 140 { unstableReturn.inputs.selected = korean }
+        }
+        let external = bounced()
+        external.clock.onTick = { [unowned external] ms in
+            if ms == 27 { external.inputs.selected = abc }
+            if ms == 37 { external.inputs.selected = korean }
+            if ms == 80 { external.inputs.selected = french }
+        }
+        for t in [differentField, foregroundChanged, reverse, neverSelectedABC, unstableReturn, external] {
+            t.press(music)
+            await t.finish()
+            precondition(t.inputs.recoveryCalls == 0 && t.completedAt.isEmpty && t.phases == completeChord)
+        }
+        let otherApp = bounced()
+        otherApp.press(store)
+        await otherApp.finish()
+        precondition(otherApp.inputs.recoveryCalls == 0)
+        print("PASS Music search: one exact ABC repair after observed rollback, stable target confirmation and focus/source vetoes")
+    }
+
     private static func interruption() async {
         let delayed = Trial(abc)
         delayed.onPhase = { [unowned delayed] phase in
@@ -387,11 +448,14 @@ private enum LocalGUISwitchSmoke {
             precondition(test.phases.isEmpty && test.inputs.legacyShortcuts == 1)
             test.state.cancelPendingInputSourceVerification()
         }
-        for (start, pair) in [(french, [abc, korean]), ("", [abc, korean]), (abc, [abc, french])] {
-            let test = Trial(start, pair: pair)
-            test.press(chrome)
-            precondition(test.inputs.localRequests == 0 && test.inputs.legacyShortcuts == 1)
-            test.state.cancelPendingInputSourceVerification()
+        for app in [chrome, music] {
+            for (start, pair) in [(french, [abc, korean]), ("", [abc, korean]), (abc, [abc, french])] {
+                let test = Trial(start, pair: pair)
+                test.press(app)
+                precondition(test.inputs.localRequests == 0 && test.inputs.legacyShortcuts == 1 &&
+                             test.inputs.recoveryCalls == 0)
+                test.state.cancelPendingInputSourceVerification()
+            }
         }
         let vdi = Trial(abc)
         vdi.press(chrome, vdi: true)

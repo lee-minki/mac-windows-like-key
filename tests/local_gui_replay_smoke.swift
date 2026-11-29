@@ -32,10 +32,17 @@ enum Probe {
                 original = nil
             }
         }
+        var isMusicSearchField: Bool { Probe.bundle == "com.apple.Music" && original == "search" }
         func ownsSameField(as other: Self) -> Bool {
             original != nil && original == other.original
         }
         func resolving(timeout: Float, invalidated: inout Bool) -> Self? {
+            if available, DispatchTime.now() < readyAt {
+                // Model a delayed AX response, including its caller-supplied
+                // deadline, without repeatedly spinning the background poller.
+                let deadline = DispatchTime.now() + .nanoseconds(Int(timeout * 1_000_000_000))
+                _ = DispatchSemaphore(value: 0).wait(timeout: min(readyAt, deadline))
+            }
             guard available, DispatchTime.now() >= readyAt,
                   appActive, sameClickEpoch else { return nil }
             var copy = self
@@ -47,7 +54,7 @@ enum Probe {
             copy.original = currentField
             return copy
         }
-        func matches(timeout: Float = 0.008) -> Bool? {
+        func matches(timeout: Float = 0.008, requireIdentifiedField: Bool = false) -> Bool? {
             if replayReadBusy() { return nil }
             if delayFieldRead && timeout < 0.08 { return nil }
             return appActive && original == currentField && (!requiresClickFocus || sameClickEpoch)
@@ -57,6 +64,7 @@ enum Probe {
         let code: Int
         let type: CGEventType
         let shifted: Bool
+        let controlled: Bool
         var down: Bool { type == .keyDown }
         let language: String
         let via: String
@@ -99,7 +107,7 @@ enum Probe {
     static func record(_ event: CGEvent, via: String) {
         out.append(Observed(code: Int(event.getIntegerValueField(.keyboardEventKeycode)),
                             type: event.type, shifted: event.flags.contains(.maskShift),
-                            language: language, via: via))
+                            controlled: event.flags.contains(.maskControl), language: language, via: via))
     }
 
     static func press(_ app: KeyInterceptor, _ code: Int, down: Bool) {
@@ -129,6 +137,11 @@ enum Probe {
     }
 
     @MainActor static func main() {
+        // This fixture exercises real 2–165ms run-loop deadlines. A background
+        // command can otherwise get tens of milliseconds of timer coalescing.
+        let activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .latencyCritical],
+                                                             reason: "Testing keyboard replay deadlines")
+        defer { ProcessInfo.processInfo.endActivity(activity) }
         HIDRemapper.skipExternalHidutilCallsForTesting = true
         for bundle in ["com.google.Chrome", "com.apple.AppStore"] {
             for start in ["A", "K"] {
@@ -214,6 +227,17 @@ enum Probe {
                      repaired.inputs.exactABCWrites == 1 && repaired.inputs.toggles == 2 && repaired.completed == 2,
                      "a repaired English switch must deliver its buffered letters before the next F16")
 
+        for editor in ["search", "lyrics"] {
+            let music = Fixture("K", "com.apple.Music")
+            field = editor
+            music.inputs.rollBackNextEnglish = true
+            tap(music.app, kVK_F16)
+            tap(music.app, kVK_ANSI_P)
+            waitUntil { out.count == 2 && !music.state.hasPendingInputSourceVerification }
+            let allowed = editor == "search"
+            precondition(music.inputs.exactABCWrites == (allowed ? 1 : 0) &&
+                         out.allSatisfy { $0.language == (allowed ? "A" : "K") })
+        }
         let slow = Fixture("A", "com.apple.AppStore")
         delayFieldRead = true
         tap(slow.app, kVK_F16)
@@ -347,6 +371,92 @@ enum Probe {
                      "a key caught before another app became active cannot follow focus during the AX wait")
         tap(departure.app, kVK_ANSI_R)
         precondition(out.map(\.via) == ["pass", "pass"], "the next fresh press belongs to the new foreground")
+        // Both windows belong to the same PID. A fresh F16 in B starts a
+        // new request even if A's (partially posted) chord still has a buffer.
+        for useMouse in [false, true] {
+            let windows = Fixture("A", "com.google.Chrome")
+            tap(windows.app, kVK_F16)
+            press(windows.app, kVK_ANSI_J, down: true)
+            precondition(windows.inputs.controlHeld)
+            field = "second window"
+            if useMouse { click(windows.app) }
+            tap(windows.app, kVK_F16)
+            press(windows.app, kVK_ANSI_J, down: false)
+            tap(windows.app, kVK_ANSI_X)
+            tap(windows.app, kVK_ANSI_P)
+            waitUntil { out.count == 4 }
+            precondition(out.map(\.code) == [kVK_ANSI_X,kVK_ANSI_X,kVK_ANSI_P,kVK_ANSI_P] &&
+                         out.map(\.down) == [true,false,true,false] && out.allSatisfy { $0.language == "K" })
+            precondition(windows.inputs.requests == 2 && windows.inputs.toggles == 1 &&
+                         windows.completed == 1 && !windows.inputs.controlHeld)
+        }
+        for busyMilliseconds in [0, 40] {
+            let sameEditor = Fixture("A", "com.google.Chrome")
+            tap(sameEditor.app, kVK_F16)
+            tap(sameEditor.app, kVK_ANSI_X)
+            click(sameEditor.app) // still the same AX field
+            busyReplayReads(for: busyMilliseconds)
+            tap(sameEditor.app, kVK_F16)
+            tap(sameEditor.app, kVK_ANSI_P)
+            waitUntil { out.count == 4 }
+            precondition(out.map(\.language) == ["K","K","A","A"] && sameEditor.completed == 2)
+        }
+        let uncertain = Fixture("A", "com.google.Chrome")
+        tap(uncertain.app, kVK_F16)
+        busyReplayReads(for: 24)
+        tap(uncertain.app, kVK_ANSI_X) // still in A; its AX query is busy
+        field = "second window"       // programmatic focus move, no click
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.034))
+        tap(uncertain.app, kVK_ANSI_P)
+        waitUntil { !uncertain.state.hasPendingInputSourceVerification }
+        precondition(out.map(\.code) == [kVK_ANSI_P,kVK_ANSI_P],
+                     "a later AX result must never retarget A's uncertain X to B")
+        let firstDown = Fixture("A", "com.google.Chrome")
+        tap(firstDown.app, kVK_F16)
+        tap(firstDown.app, kVK_ANSI_J) // prior field was positively sampled at the preceding key
+        field = "second window"
+        tap(firstDown.app, kVK_ANSI_X)
+        tap(firstDown.app, kVK_ANSI_P)
+        precondition(out.map(\.code) == [kVK_ANSI_X,kVK_ANSI_X,kVK_ANSI_P,kVK_ANSI_P] &&
+                     firstDown.inputs.toggles == 0 && !firstDown.inputs.controlHeld)
+        let navigate = Fixture("A", "com.google.Chrome")
+        tap(navigate.app, kVK_F16)
+        tap(navigate.app, kVK_ANSI_J)
+        for down in [true, false] {
+            let nav = CGEvent(keyboardEventSource: isolated, virtualKey: CGKeyCode(kVK_ANSI_Grave), keyDown: down)!
+            nav.flags = [.maskCommand]
+            navigate.app.feed(nav)
+            if down {
+                precondition(out.last?.via == "pass" && out.last?.code == kVK_ANSI_Grave &&
+                             !navigate.inputs.controlHeld, "the macOS window command must dispatch immediately")
+                field = "next window"
+            }
+        }
+        tap(navigate.app, kVK_ANSI_X)
+        tap(navigate.app, kVK_ANSI_P)
+        precondition(out.map(\.code) == [kVK_ANSI_J,kVK_ANSI_J,kVK_ANSI_Grave,kVK_ANSI_Grave,
+                                       kVK_ANSI_X,kVK_ANSI_X,kVK_ANSI_P,kVK_ANSI_P])
+        let externallyControlled = Fixture("A", "com.google.Chrome")
+        tap(externallyControlled.app, kVK_ANSI_J) // defer the shortcut so it has not pressed Control
+        tap(externallyControlled.app, kVK_F16)
+        precondition(!externallyControlled.inputs.controlHeld)
+        field = "second window"
+        click(externallyControlled.app)
+        let controlled = CGEvent(keyboardEventSource: isolated, virtualKey: CGKeyCode(kVK_ANSI_L), keyDown: true)!
+        controlled.flags = [.maskControl]
+        externallyControlled.app.feed(controlled)
+        precondition(out.last?.controlled == true && out.last?.via == "pass")
+        press(externallyControlled.app, kVK_ANSI_L, down: false)
+        let clickedEditor = Fixture("A", "com.google.Chrome")
+        tap(clickedEditor.app, kVK_F16)
+        tap(clickedEditor.app, kVK_ANSI_J)
+        field = "second window"
+        click(clickedEditor.app)
+        tap(clickedEditor.app, kVK_ANSI_X)
+        tap(clickedEditor.app, kVK_ANSI_P)
+        precondition(out.map(\.via) == ["pass","pass","pass","pass"] &&
+                     out.map(\.code) == [kVK_ANSI_X,kVK_ANSI_X,kVK_ANSI_P,kVK_ANSI_P] &&
+                     !clickedEditor.inputs.controlHeld && clickedEditor.inputs.toggles == 0)
         let queuedDrift = Fixture("K", "com.google.Chrome")
         tap(queuedDrift.app, kVK_F16)
         tap(queuedDrift.app, kVK_ANSI_J)
@@ -370,6 +480,7 @@ enum Probe {
 }
 
 private final class Inputs: InputSourceManager {
+    var controlHeld = false
     var rollBackNextEnglish = false
     var exactABCWrites = 0
     var requests = 0
@@ -387,6 +498,8 @@ private final class Inputs: InputSourceManager {
     override func makeLocalInputShortcut() -> LocalInputShortcut? {
         requests += 1
         return LocalInputShortcut { edge in
+            if case .controlDown = edge { self.controlHeld = true }
+            if case .controlUp = edge { self.controlHeld = false }
             if case .spaceDown = edge { self.toggles += 1; Probe.language = Probe.language == "A" ? "K" : "A" }
             if case .controlUp = edge, self.rollBackNextEnglish {
                 self.rollBackNextEnglish = false
@@ -435,7 +548,9 @@ private final class Fixture {
         }
         state.localFocusWaitNanos = { [weak self] in self?.app.localFocusWaitNanos ?? 80_000_000 }
         state.localSwitchFieldIsFocused = { [weak self] in self?.app.localBufferIsStillFocused() }
+        state.prepareMusicSearchEnglishRecovery = { [weak self] in self?.app.prepareLocalEnglishRecovery(requireMusicSearch: true) == true }
         state.prepareEnglishRecovery = { [weak self] in self?.app.prepareLocalEnglishRecovery() == true }
+        app.localShortcutHoldsControl = { [weak self] in self?.state.localShortcutHoldsControl == true }
         app.onLocalSwitchBufferTimeout = { [weak self] in self?.state.cancelPendingInputSourceVerification() }
         app.onInputSourceToggle = { [unowned self] in
             app.beginInputSourceCommitWindow()

@@ -15,6 +15,7 @@ class StateManager: ObservableObject {
     var localFocusWaitNanos: (() -> UInt64)?
     var onLocalSwitchUnconfirmed: (() -> Void)?
     var prepareEnglishRecovery: (() -> Bool)?
+    var prepareMusicSearchEnglishRecovery: (() -> Bool)?
     
     /// 현재 입력 소스 표시 이름 (UI 바인딩용)
     @Published var currentSourceName: String = ""
@@ -27,11 +28,16 @@ class StateManager: ObservableObject {
     private let logger = Logger(subsystem: "com.winmackey.app", category: "StateManager")
     private var inputSourceObserver: NSObjectProtocol?
     private var inputSourcePollTask: Task<Void, Never>?
+    private enum EnglishRecovery: String {
+        case chrome = "com.google.Chrome"
+        case musicSearch = "com.apple.Music"
+    }
     private struct LocalSwitch {
         let target: String
         let original: String
         var deadline: UInt64
-        var allowsEnglishRecovery: Bool
+        var recovery: EnglishRecovery?
+        var returnedToOriginalAt: UInt64?
         let focusDeadline: UInt64?
         let beginAt: UInt64
         let isFocused: () -> Bool
@@ -40,6 +46,7 @@ class StateManager: ObservableObject {
         var targetSince: UInt64?
     }
     private var localSwitch: LocalSwitch?
+    var localShortcutHoldsControl: Bool { localSwitch?.shortcut.holdsControl == true }
     private let uptimeNanoseconds: () -> UInt64
     // Chrome and App Store previously reattached their old IME within 7–33ms.
     private static let settleNanos: UInt64 = 35_000_000
@@ -135,9 +142,9 @@ class StateManager: ObservableObject {
             let source = inputSourceManager.currentSourceID()
             if source == inputSourceManager.source1ID || source == inputSourceManager.source2ID {
                 let target = source == inputSourceManager.source1ID ? inputSourceManager.source2ID : inputSourceManager.source1ID
-                let recoverEnglish = app == "com.google.Chrome" && target == "com.apple.keylayout.ABC"
+                let recovery = target == "com.apple.keylayout.ABC" ? EnglishRecovery(rawValue: app) : nil
                 beginLocalSwitch(from: source, to: target, selectNotBefore: selectNotBefore,
-                                 recoverEnglish: recoverEnglish, isFocused: isRequestFocused)
+                                 recovery: recovery, isFocused: isRequestFocused)
                 return
             }
         }
@@ -201,7 +208,7 @@ class StateManager: ObservableObject {
     }
 
     private func beginLocalSwitch(from source: String, to target: String, selectNotBefore: UInt64,
-                                  recoverEnglish: Bool, isFocused: @escaping () -> Bool) {
+                                  recovery: EnglishRecovery?, isFocused: @escaping () -> Bool) {
         guard isFocused(), let shortcut = inputSourceManager.makeLocalInputShortcut() else {
             finishLocalSwitch(confirmed: false)
             return
@@ -223,7 +230,7 @@ class StateManager: ObservableObject {
         let focusDeadline = cold ? now + (localFocusWaitNanos?() ?? Self.initialFocusBudgetNanos) : nil
         localSwitch = LocalSwitch(target: target, original: source,
                                   deadline: (focusDeadline ?? now) + Self.localTimeoutNanos,
-                                  allowsEnglishRecovery: recoverEnglish,
+                                  recovery: recovery,
                                   focusDeadline: focusDeadline,
                                   beginAt: min(selectNotBefore, now + 25_000_000),
                                   isFocused: isFocused, shortcut: shortcut)
@@ -235,6 +242,19 @@ class StateManager: ObservableObject {
                 await self.waitForNextPoll()
                 self.updateLocalSwitch(generation: generation)
             }
+        }
+    }
+
+    private func prepareRecovery(_ recovery: EnglishRecovery, for request: LocalSwitch, at now: UInt64) -> Bool {
+        switch recovery {
+        case .chrome:
+            return prepareEnglishRecovery?() == true
+        case .musicSearch:
+            // Music briefly selected ABC and then stayed in Korean. An ignored
+            // shortcut or an unidentifiable search field does not justify a write.
+            guard let returned = request.returnedToOriginalAt,
+                  now - returned >= Self.settleNanos else { return false }
+            return prepareMusicSearchEnglishRecovery?() == true
         }
     }
 
@@ -250,16 +270,20 @@ class StateManager: ObservableObject {
             // This chord has finished and the source is still Korean. Asking
             // for ABC explicitly cannot toggle an already-correct source back.
             // Only extend the buffer after its original editor is verified.
-            if request.allowsEnglishRecovery, request.acquiredFocus,
+            if let recovery = request.recovery, request.acquiredFocus,
                request.shortcut.didPostSpaceDown, request.shortcut.finished,
                now - request.deadline < 15_000_000,
                inputSourceManager.currentSourceID() == request.original,
-               prepareEnglishRecovery?() == true, isCurrentVerification(generation), request.isFocused() {
-                localSwitch?.allowsEnglishRecovery = false
+               prepareRecovery(recovery, for: request, at: now), isCurrentVerification(generation), request.isFocused() {
+                localSwitch?.recovery = nil
                 localSwitch?.deadline = uptimeNanoseconds() + 55_000_000
                 localSwitch?.targetSince = nil
                 if inputSourceManager.selectABCIfKoreanIsCurrent() {
-                    logger.info("Chrome Korean-to-ABC shortcut timed out; requested its exact ABC target once")
+                    if recovery == .musicSearch {
+                        logger.info("Music search returned to Korean after ABC; requested its exact ABC target once")
+                    } else {
+                        logger.info("Chrome Korean-to-ABC shortcut timed out; requested its exact ABC target once")
+                    }
                     return
                 }
             }
@@ -302,12 +326,20 @@ class StateManager: ObservableObject {
         guard isCurrentVerification(generation) else { return }
         let observed = inputSourceManager.currentSourceID()
         if observed != request.target {
+            if request.recovery == .musicSearch {
+                if observed != request.original {
+                    localSwitch?.returnedToOriginalAt = nil
+                } else if request.targetSince != nil && request.shortcut.didPostSpaceDown {
+                    localSwitch?.returnedToOriginalAt = now
+                }
+            }
             localSwitch?.targetSince = nil
             if !observed.isEmpty && observed != request.original {
                 finishLocalSwitch(confirmed: false)
             }
             return
         }
+        localSwitch?.returnedToOriginalAt = nil
         guard let since = request.targetSince else {
             localSwitch?.targetSince = now
             return

@@ -27,6 +27,7 @@ final class LocalInputShortcut {
 
     init(post: @escaping (Edge) -> Void) { self.post = post }
     var finished: Bool { next == nil }
+    var holdsControl: Bool { next != .controlDown && next != nil }
     var hasSentSpace: Bool { next == .spaceUp || next == .controlUp || next == nil }
     func willPressKey(at now: UInt64) -> Bool { (next == .controlDown || next == .spaceDown) && now >= due }
 
@@ -217,8 +218,8 @@ class InputSourceManager {
         }
     }
 
-    // A timed-out Chrome shortcut may have left the Korean IME attached.
-    // Recheck at the write, since a user or another client can change sources.
+    // The requesting editor was verified before this call. Recheck the source
+    // at the write since the user or another client can still change it.
     func selectABCIfKoreanIsCurrent() -> Bool {
         let query = [kTISPropertyInputSourceID as String: "com.apple.keylayout.ABC"]
         guard let sources = TISCreateInputSourceList(query as CFDictionary, false)?.takeRetainedValue() as? [TISInputSource],
