@@ -49,7 +49,7 @@ class StateManager: ObservableObject {
         var musicDwellOriginalDeadline: UInt64?
         var appStoreOriginalSince: UInt64?
         var appStoreExclusion: String?
-        var sawKoreanWithQueuedReturn = false
+        var sawTargetWithQueuedReturn = false
         var checkedAppStoreField = false
         var awaitingStoreField = false
         let focusDeadline: UInt64?
@@ -325,7 +325,7 @@ class StateManager: ObservableObject {
         guard request.shortcut.didPostSpaceDown, request.shortcut.finished else { return reject("incomplete-chord") }
         guard now < cutoff else { return reject("late-before-gate") }
         guard inputSourceManager.currentSourceID() == request.original else { return reject("source-changed") }
-        let queuedReturn = request.sawKoreanWithQueuedReturn
+        let queuedReturn = request.sawTargetWithQueuedReturn
         if queuedReturn {
             guard let returned = request.returnedToOriginalAt, now - returned >= Self.settleNanos,
                   hasQueuedStoreReturn?() == true else { return reject("queued-return-unverified") }
@@ -370,10 +370,10 @@ class StateManager: ObservableObject {
     }
 
     private func waitForStoreReturnDwell(_ request: LocalSwitch, now: UInt64) -> Bool {
-        guard request.recovery == .appStoreSearch, request.sawKoreanWithQueuedReturn,
+        guard request.recovery == .appStoreSearch, request.sawTargetWithQueuedReturn,
               !request.awaitingStoreField, request.acquiredFocus, request.shortcut.finished,
               now < request.deadline + 15_000_000, inputSourceManager.currentSourceID() == request.original else { return false }
-        // The first observation of ABC can fall on the deadline tick itself.
+        // The original source can first reappear on the deadline tick itself.
         let returned: UInt64
         if let since = request.returnedToOriginalAt { returned = since }
         else if let since = request.targetSince, now - since < Self.settleNanos { returned = now }
@@ -402,8 +402,8 @@ class StateManager: ObservableObject {
         switch recovery {
         case .appStoreSearch:
             localSwitch?.appStoreExclusion = "write-not-settled"
-            if request.sawKoreanWithQueuedReturn {
-                logger.info("App Store search returned to ABC before a queued switch; selected Korean for the preceding text")
+            if request.sawTargetWithQueuedReturn {
+                logger.info("App Store search returned to its original source before a queued switch; selected \(request.target, privacy: .public) for the preceding text")
             } else {
                 logger.info("App Store search kept its original source after the complete chord; selected its exact target once")
             }
@@ -501,17 +501,17 @@ class StateManager: ObservableObject {
         let observed = inputSourceManager.currentSourceID()
         if request.recovery == .appStoreSearch {
             if observed != request.original {
-                // Keep a short Korean appearance eligible only after our Space
+                // Keep a short appearance of the requested source eligible only after our Space
                 // down, with text and a second physical F16 already in this field.
-                if observed == request.target, request.target == "com.apple.inputmethod.Korean.2SetKorean",
+                if observed == request.target,
                    request.shortcut.didPostSpaceDown, request.returnedToOriginalAt == nil,
                    !request.awaitingStoreField, hasQueuedStoreReturn?() == true {
-                    localSwitch?.sawKoreanWithQueuedReturn = true
+                    localSwitch?.sawTargetWithQueuedReturn = true
                 } else {
                     localSwitch?.appStoreExclusion = observed == request.target ? "target-observed" : "unconfirmed-source"
                     localSwitch?.recovery = nil
                 }
-            } else if request.sawKoreanWithQueuedReturn, let since = request.targetSince {
+            } else if request.sawTargetWithQueuedReturn, let since = request.targetSince {
                 if now - since < Self.settleNanos {
                     localSwitch?.returnedToOriginalAt = now
                     localSwitch?.appStoreOriginalSince = now

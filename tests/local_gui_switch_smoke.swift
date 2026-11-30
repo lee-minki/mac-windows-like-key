@@ -136,7 +136,8 @@ private enum LocalGUISwitchSmoke {
         await musicSearchRecovery()
         await lateMusicReturn()
         await appStoreSearchRecovery()
-        await appStoreQueuedReturn()
+        await appStoreQueuedReturn(from: abc, to: korean, targetDwell: 23)
+        await appStoreQueuedReturn(from: korean, to: abc, targetDwell: 13)
         await queuedStoreChordAfterBusyLeadIn()
         await interruption()
         otherRoutes()
@@ -534,52 +535,52 @@ private enum LocalGUISwitchSmoke {
         print("PASS App Store search: one exact target after four ignored edges in both directions; source changes, unknown reads, field changes and late checks veto writes")
     }
 
-    private static func appStoreQueuedReturn() async {
+    private static func appStoreQueuedReturn(from original: String, to target: String, targetDwell: Int) async {
         for scenario in ["complete", "no second F16", "navigation", "other source", "menu before chord",
                          "target returned again", "new field", "new app", "secure", "late return", "interrupted dwell"] {
-            let t = Trial(abc)
+            let t = Trial(original)
             let late = scenario == "late return" || scenario == "interrupted dwell"
-            let firstKorean = scenario == "menu before chord" ? 80 : (late ? 200 : 109)
+            let firstTarget = scenario == "menu before chord" ? 80 : (late ? 200 : 109)
             t.state.localSwitchFieldIsFocused = { t.clock.elapsedMs >= 72 ? true : nil }
             t.state.hasQueuedStoreReturn = {
                 scenario != "no second F16" && !(scenario == "navigation" && t.clock.elapsedMs >= 165) &&
                     !(scenario == "interrupted dwell" && t.clock.elapsedMs >= 240)
             }
             t.state.reserveStoreReturnWindow = { until in
-                precondition(late && until == ns(258))
+                precondition(late && until == ns(firstTarget + targetDwell + 35))
                 return true
             }
             t.state.prepareSearchRecovery = { bundle, _, _ in bundle == store && scenario != "new field" }
             t.state.secureInputEnabled = { scenario == "secure" && t.clock.elapsedMs >= 165 }
             t.clock.onTick = { ms in
-                if ms == firstKorean { t.inputs.selected = korean }
-                if ms == firstKorean + 23 { t.inputs.selected = abc }
+                if ms == firstTarget { t.inputs.selected = target }
+                if ms == firstTarget + targetDwell { t.inputs.selected = original }
                 if scenario == "new app", ms == 165 { t.focused = false }
                 if scenario == "other source", ms == 140 { t.inputs.selected = french }
-                if scenario == "target returned again", ms == 141 { t.inputs.selected = korean }
-                if scenario == "target returned again", ms == 151 { t.inputs.selected = abc }
+                if scenario == "target returned again", ms == 141 { t.inputs.selected = target }
+                if scenario == "target returned again", ms == 151 { t.inputs.selected = original }
             }
-            t.inputs.recover = { t.inputs.selected = korean; return true }
+            t.inputs.recover = { t.inputs.selected = target; return true }
             t.press(store)
             await t.finish()
             let expected = scenario == "complete" || scenario == "late return" ? 1 : 0
             precondition(t.inputs.recoveryCalls == expected && t.completedAt.count == expected, scenario)
             if expected == 1 {
-                precondition(t.phases == completeChord && t.inputs.selected == korean)
+                precondition(t.phases == completeChord && t.inputs.selected == target)
             }
         }
-        let settled = Trial(abc)
+        let settled = Trial(original)
         settled.state.hasQueuedStoreReturn = { true }
         settled.state.prepareSearchRecovery = { bundle, _, _ in bundle == store }
-        settled.onPhase = { [unowned settled] edge in if edge == "Space↓" { settled.inputs.selected = korean } }
+        settled.onPhase = { [unowned settled] edge in if edge == "Space↓" { settled.inputs.selected = target } }
         settled.press(store)
         await settled.finish()
-        precondition(settled.completedAt.count == 1 && settled.inputs.selected == korean)
-        settled.inputs.selected = abc
+        precondition(settled.completedAt.count == 1 && settled.inputs.selected == target)
+        settled.inputs.selected = original
         settled.notify()
         await Task.yield()
-        precondition(settled.inputs.selected == abc && settled.inputs.recoveryCalls == 0)
-        print("PASS App Store queued return: 23ms excursion repaired once; interruptions and post-confirmation selection respected")
+        precondition(settled.inputs.selected == original && settled.inputs.recoveryCalls == 0)
+        print("PASS App Store queued return: transient target repaired once; interruptions and post-confirmation selection respected")
     }
 
     private static func queuedStoreChordAfterBusyLeadIn() async {

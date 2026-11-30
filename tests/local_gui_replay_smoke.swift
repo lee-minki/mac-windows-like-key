@@ -451,6 +451,42 @@ enum Probe {
         }
     }
 
+    @MainActor private static func testStoreReturnWhileShiftOverlapsSpace() {
+        let fixture = Fixture("K", "com.apple.AppStore")
+        field = "search"
+        let english: [(Int, CGEventType, CGEventFlags)] = [
+            (kVK_Shift, .flagsChanged, .maskShift), (kVK_ANSI_G, .keyDown, .maskShift),
+            (kVK_ANSI_G, .keyUp, .maskShift), (kVK_Shift, .flagsChanged, []),
+            (kVK_ANSI_O, .keyDown, []), (kVK_ANSI_O, .keyUp, []),
+            (kVK_Shift, .flagsChanged, .maskShift), (kVK_ANSI_Slash, .keyDown, .maskShift),
+            (kVK_ANSI_Slash, .keyUp, .maskShift), (kVK_Space, .keyDown, .maskShift),
+            (kVK_Shift, .flagsChanged, []), (kVK_Space, .keyUp, [])
+        ]
+        // Two-set physical positions for "값을 읽고 해봐." following "Go? ".
+        let korean = [kVK_ANSI_R, kVK_ANSI_K, kVK_ANSI_Q, kVK_ANSI_T, kVK_ANSI_D, kVK_ANSI_M, kVK_ANSI_F, kVK_Space,
+                      kVK_ANSI_D, kVK_ANSI_L, kVK_ANSI_F, kVK_ANSI_R, kVK_ANSI_R, kVK_ANSI_H, kVK_Space,
+                      kVK_ANSI_G, kVK_ANSI_O, kVK_ANSI_Q, kVK_ANSI_H, kVK_ANSI_K, kVK_ANSI_Period]
+        tap(fixture.app, kVK_F16)
+        for (code, type, flags) in english {
+            let event = CGEvent(keyboardEventSource: isolated, virtualKey: CGKeyCode(code), keyDown: type != .keyUp)!
+            event.type = type
+            event.flags = flags
+            fixture.app.feed(event)
+        }
+        tap(fixture.app, kVK_F16)
+        for code in korean { tap(fixture.app, code) }
+        waitUntil { language == "A" }
+        DispatchQueue.main.asyncAfter(deadline: .now() + .microseconds(12_600)) { language = "K" }
+        waitUntil { out.count == english.count + korean.count * 2 }
+        for (event, expected) in zip(out, english) {
+            precondition(event.code == expected.0 && event.type == expected.1 && event.flags == expected.2 && event.language == "A")
+        }
+        let tail = out.dropFirst(english.count)
+        precondition(tail.map(\.code) == korean.flatMap { [$0, $0] })
+        precondition(tail.allSatisfy { $0.language == "K" && $0.flags.isEmpty })
+        precondition(fixture.inputs.exactABCWrites == 1 && fixture.inputs.toggles == 2 && !fixture.inputs.controlHeld)
+    }
+
     @MainActor static func main() {
         // This fixture exercises real 2–165ms run-loop deadlines. A background
         // command can otherwise get tens of milliseconds of timer coalescing.
@@ -459,6 +495,7 @@ enum Probe {
         defer { ProcessInfo.processInfo.endActivity(activity) }
         HIDRemapper.skipExternalHidutilCallsForTesting = true
         testQueuedStoreReturnAfterTransientKorean()
+        testStoreReturnWhileShiftOverlapsSpace()
         testInputArrivingDuringReplay()
         testPhysicalShortcutsDuringReplay()
         testEditingShortcutsDuringReplay()
