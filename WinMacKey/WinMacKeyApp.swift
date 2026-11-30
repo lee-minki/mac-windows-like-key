@@ -270,8 +270,10 @@ class AppState: ObservableObject {
         stateManager.localSwitchFieldIsFocused = { [weak self] in
             self?.keyInterceptor.localBufferIsStillFocused()
         }
-        stateManager.verifyBusyAppStoreSearch = { [weak self] cutoff, ready in
-            self?.keyInterceptor.verifyBusyAppStoreSearch(before: cutoff, ready: ready) == true
+        stateManager.hasQueuedStoreReturn = { [weak self] in self?.keyInterceptor.hasQueuedStoreReturn == true }
+        stateManager.reserveStoreReturnWindow = { [weak self] in self?.keyInterceptor.reserveStoreReturnWindow(until: $0) == true }
+        stateManager.verifyBusyAppStoreSearch = { [weak self] cutoff, queuedReturn, ready in
+            self?.keyInterceptor.verifyBusyAppStoreSearch(before: cutoff, queuedReturn: queuedReturn, ready: ready) == true
         }
         stateManager.prepareEnglishRecovery = { [weak self] in
             self?.keyInterceptor.prepareLocalSourceRecovery() == true

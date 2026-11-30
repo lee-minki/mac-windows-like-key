@@ -417,6 +417,40 @@ enum Probe {
         }
     }
 
+    @MainActor private static func testQueuedStoreReturnAfterTransientKorean() {
+        for end in ["same field", "other field", "secure"] {
+            let f = Fixture("A", "com.apple.AppStore")
+            field = "search"
+            var workerStarted = false
+            f.didStartBusyRecovery = {
+                workerStarted = true
+                if end == "other field" { field = "replacement" }
+                if end == "secure" { secureInputEnabled = true }
+            }
+            tap(f.app, kVK_F16)
+            let koreanKeys = [kVK_ANSI_G, kVK_ANSI_O, kVK_ANSI_Q, kVK_ANSI_H, kVK_ANSI_K, kVK_Space]
+            for code in koreanKeys { tap(f.app, code) }
+            tap(f.app, kVK_F16)
+            tap(f.app, kVK_ANSI_A)
+            waitUntil { language == "K" }
+            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(23)) {
+                language = "A"
+                busyReplayReads(for: 460)
+            }
+            waitUntil { workerStarted }
+            if end != "same field" {
+                waitUntil { f.app.activeBufferedReplayWindowForTesting == "none" }
+                precondition(f.inputs.exactKoreanWrites == 0 && out.isEmpty && !f.inputs.controlHeld)
+                continue
+            }
+            waitUntil { out.count == (koreanKeys.count + 1) * 2 }
+            precondition(out.map(\.code) == (koreanKeys + [kVK_ANSI_A]).flatMap { [$0, $0] })
+            precondition(out.dropLast(2).allSatisfy { $0.language == "K" } && out.suffix(2).allSatisfy { $0.language == "A" },
+                         "a 23ms Korean-to-ABC return must preserve the language on both sides of the queued Store switch")
+            precondition(f.inputs.exactKoreanWrites == 1 && f.inputs.toggles == 2 && f.completed == 2 && !f.inputs.controlHeld)
+        }
+    }
+
     @MainActor static func main() {
         // This fixture exercises real 2–165ms run-loop deadlines. A background
         // command can otherwise get tens of milliseconds of timer coalescing.
@@ -424,6 +458,7 @@ enum Probe {
                                                              reason: "Testing keyboard replay deadlines")
         defer { ProcessInfo.processInfo.endActivity(activity) }
         HIDRemapper.skipExternalHidutilCallsForTesting = true
+        testQueuedStoreReturnAfterTransientKorean()
         testInputArrivingDuringReplay()
         testPhysicalShortcutsDuringReplay()
         testEditingShortcutsDuringReplay()
@@ -899,6 +934,7 @@ private final class Inputs: InputSourceManager {
     var ignoreChord = false
     var rollBackNextEnglish = false
     var exactABCWrites = 0
+    var exactKoreanWrites = 0
     var requests = 0
     var toggles = 0
     var legacy = 0
@@ -929,6 +965,7 @@ private final class Inputs: InputSourceManager {
     override func selectConfiguredSource(_ target: String, ifCurrent original: String) -> Bool {
         guard original == currentSourceID(), [source1ID, source2ID].contains(target) else { return false }
         if target == source1ID { exactABCWrites += 1 }
+        else { exactKoreanWrites += 1 }
         Probe.language = target == source1ID ? "A" : "K"
         return true
     }
@@ -980,8 +1017,10 @@ private final class Fixture {
             self?.beforeSearchRecovery?(reserveWindow)
             return self?.app.prepareLocalSourceRecovery(searchIn: bundle, reserveVerificationWindow: reserveWindow, before: cutoff)
         }
-        state.verifyBusyAppStoreSearch = { [weak self] cutoff, ready in
-            guard let self, app.verifyBusyAppStoreSearch(before: cutoff, ready: ready) else { return false }
+        state.hasQueuedStoreReturn = { [weak self] in self?.app.hasQueuedStoreReturn == true }
+        state.reserveStoreReturnWindow = { [weak self] in self?.app.reserveStoreReturnWindow(until: $0) == true }
+        state.verifyBusyAppStoreSearch = { [weak self] cutoff, queuedReturn, ready in
+            guard let self, app.verifyBusyAppStoreSearch(before: cutoff, queuedReturn: queuedReturn, ready: ready) else { return false }
             didStartBusyRecovery?()
             return true
         }

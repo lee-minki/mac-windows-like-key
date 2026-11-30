@@ -969,11 +969,40 @@ class KeyInterceptor: ObservableObject {
         }
     }
 
-    func verifyBusyAppStoreSearch(before cutoff: UInt64, ready: @escaping (Bool) -> Void) -> Bool {
+    var hasQueuedStoreReturn: Bool {
+        guard let focus = localReplayFocus, focus.verifiedStoreSearch, focus.isForegroundOwner, focus.sameClickEpoch,
+              !hasRecoveryIntervention(includingTrigger: false) else { return false }
+        var hasText = false
+        var hasReturn = false
+        for event in bufferedKeyEvents where event.type == .keyDown {
+            let code = event.getIntegerValueField(.keyboardEventKeycode)
+            if code == triggerKeyCode {
+                guard hasText, !hasReturn else { return false }
+                hasReturn = true
+            } else if !hasReturn, code != kVK_Delete, code != kVK_Space,
+                      isTerminalSettleBufferEligible(event, mappedKeyCode: code) {
+                hasText = true
+            }
+        }
+        return hasReturn
+    }
+
+    private func canContinueStoreRecovery(queuedReturn: Bool) -> Bool {
+        queuedReturn ? hasQueuedStoreReturn : !hasRecoveryIntervention(includingTrigger: true)
+    }
+
+    func reserveStoreReturnWindow(until deadline: UInt64) -> Bool {
+        let now = DispatchTime.now().uptimeNanoseconds
+        guard hasQueuedStoreReturn, now < deadline, deadline - now <= 150_000_000 else { return false }
+        scheduleBufferedReplayFlush(after: Double(deadline - now) / 1_000_000_000 + 0.015, reason: "local-switch-timeout")
+        return true
+    }
+
+    func verifyBusyAppStoreSearch(before cutoff: UInt64, queuedReturn: Bool, ready: @escaping (Bool) -> Void) -> Bool {
         let start = DispatchTime.now().uptimeNanoseconds
         guard start < cutoff, bufferedReplayWindow == .inputSourceCommit,
               let focus = localReplayFocus, focus.resolved, focus.isForegroundOwner, focus.sameClickEpoch,
-              !hasRecoveryIntervention(includingTrigger: true) else { return false }
+              canContinueStoreRecovery(queuedReturn: queuedReturn) else { return false }
         let window = bufferedReplayStartedAt
         scheduleBufferedReplayFlush(after: Double(cutoff - start) / 1_000_000_000 + 0.010, reason: "local-switch-timeout")
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
@@ -987,11 +1016,11 @@ class KeyInterceptor: ObservableObject {
                 // the worker replies. Re-read the actual element immediately
                 // before committing, without waiting out another slow AX call.
                 let canCheck = proven && now < cutoff && now - readAt < 8_000_000 &&
-                    focus.isForegroundOwner && focus.sameClickEpoch && !self.hasRecoveryIntervention(includingTrigger: true)
+                    focus.isForegroundOwner && focus.sameClickEpoch && self.canContinueStoreRecovery(queuedReturn: queuedReturn)
                 let same = canCheck && focus.matches(timeout: min(0.002, Float(cutoff - now) / 1_000_000_000),
                                                       requireIdentifiedField: true) == true &&
                     DispatchTime.now().uptimeNanoseconds < cutoff && focus.isForegroundOwner && focus.sameClickEpoch &&
-                    !self.hasRecoveryIntervention(includingTrigger: true)
+                    self.canContinueStoreRecovery(queuedReturn: queuedReturn)
                 if same { self.scheduleBufferedReplayFlush(after: 0.070, reason: "local-switch-timeout") }
                 self.logger.info("App Store recovery after an unavailable field read: verified=\(same) waitMs=\((now - start) / 1_000_000)")
                 ready(same)

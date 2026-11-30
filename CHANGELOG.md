@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ---
 
+## [1.8.11] — 2026-11-30
+
+- App Store 검색칸에서 한영 전환 직후 입력 소스가 잠깐 바뀌었다 되돌아올 때, 빠르게 이어 누른 두 번째 전환까지 두 구간의 글자가 반대 언어로 입력될 수 있는 문제를 개선했습니다. [이슈 #12](https://github.com/lee-minki/mac-windows-like-key/issues/12)
+
+---
+
 ## [1.8.10] — 2026-11-30
 
 - 로컬 한영 전환 뒤 밀린 키를 전달하는 동안에도 다음 키와 창 이동을 처리할 수 있도록 입력 대기열을 개선했습니다. [이슈 #6](https://github.com/lee-minki/mac-windows-like-key/issues/6)

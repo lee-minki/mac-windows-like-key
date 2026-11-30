@@ -17,7 +17,9 @@ class StateManager: ObservableObject {
     var onSecureInputInterruption: (() -> Void)?
     var secureInputEnabled: () -> Bool = { IsSecureEventInputEnabled() }
     var onLocalSwitchUnconfirmed: (() -> Void)?
-    var verifyBusyAppStoreSearch: ((_ cutoff: UInt64, _ ready: @escaping (Bool) -> Void) -> Bool)?
+    var hasQueuedStoreReturn: (() -> Bool)?
+    var reserveStoreReturnWindow: ((_ until: UInt64) -> Bool)?
+    var verifyBusyAppStoreSearch: ((_ cutoff: UInt64, _ queuedReturn: Bool, _ ready: @escaping (Bool) -> Void) -> Bool)?
     var prepareEnglishRecovery: (() -> Bool)?
     var prepareSearchRecovery: ((_ bundle: String, _ reserveVerificationWindow: Bool, _ cutoff: UInt64) -> Bool?)?
     var firstStoreSearchLeadIn: (() -> UInt64)?
@@ -47,6 +49,7 @@ class StateManager: ObservableObject {
         var musicDwellOriginalDeadline: UInt64?
         var appStoreOriginalSince: UInt64?
         var appStoreExclusion: String?
+        var sawKoreanWithQueuedReturn = false
         var checkedAppStoreField = false
         var awaitingStoreField = false
         let focusDeadline: UInt64?
@@ -322,22 +325,30 @@ class StateManager: ObservableObject {
         guard request.shortcut.didPostSpaceDown, request.shortcut.finished else { return reject("incomplete-chord") }
         guard now < cutoff else { return reject("late-before-gate") }
         guard inputSourceManager.currentSourceID() == request.original else { return reject("source-changed") }
+        let queuedReturn = request.sawKoreanWithQueuedReturn
+        if queuedReturn {
+            guard let returned = request.returnedToOriginalAt, now - returned >= Self.settleNanos,
+                  hasQueuedStoreReturn?() == true else { return reject("queued-return-unverified") }
+        }
         let verified = prepareRecovery(recovery, for: request, at: now)
         if recovery == .appStoreSearch, verified == nil, isCurrentVerification(generation), request.isFocused(),
            let verify = verifyBusyAppStoreSearch {
-            let expires = deadline + 75_000_000
+            // In a double switch the Store can be busy updating search results
+            // for the whole first fragment. Bound this wait to that request.
+            let expires = deadline + (queuedReturn ? 650_000_000 : 75_000_000)
             guard uptimeNanoseconds() < expires else { return reject("worker-timeout") }
             localSwitch?.checkedAppStoreField = true
             localSwitch?.awaitingStoreField = true
             localSwitch?.deadline = expires
-            let started = verify(expires) { [weak self] ready in
+            let started = verify(expires, queuedReturn) { [weak self] ready in
                 guard let self, isCurrentVerification(generation), let current = localSwitch,
                       current.awaitingStoreField else { return }
                 localSwitch?.awaitingStoreField = false
                 // The ordinary source poll continues throughout the AX read. If
                 // the target appeared, let it settle without another selection.
                 guard current.recovery == .appStoreSearch else { return }
-                let eligible = ready && uptimeNanoseconds() < expires && current.isFocused() &&
+                let eligible = ready && (!queuedReturn || hasQueuedStoreReturn?() == true) &&
+                    uptimeNanoseconds() < expires && current.isFocused() &&
                     inputSourceManager.currentSourceID() == current.original
                 if eligible && selectRecoveryTarget(.appStoreSearch, for: current) { return }
                 logger.info("App Store delayed recovery declined: owner, source or field unavailable")
@@ -353,8 +364,27 @@ class StateManager: ObservableObject {
             return reject("gate-rejected")
         }
         guard isCurrentVerification(generation), request.isFocused() else { return reject("owner-changed") }
+        if queuedReturn && hasQueuedStoreReturn?() != true { return reject("queued-return-interrupted") }
         guard recovery == .chrome || uptimeNanoseconds() < cutoff else { return reject("late-after-gate") }
         return selectRecoveryTarget(recovery, for: request)
+    }
+
+    private func waitForStoreReturnDwell(_ request: LocalSwitch, now: UInt64) -> Bool {
+        guard request.recovery == .appStoreSearch, request.sawKoreanWithQueuedReturn,
+              !request.awaitingStoreField, request.acquiredFocus, request.shortcut.finished,
+              now < request.deadline + 15_000_000, inputSourceManager.currentSourceID() == request.original else { return false }
+        // The first observation of ABC can fall on the deadline tick itself.
+        let returned: UInt64
+        if let since = request.returnedToOriginalAt { returned = since }
+        else if let since = request.targetSince, now - since < Self.settleNanos { returned = now }
+        else { return false }
+        let ready = returned + Self.settleNanos
+        guard now < ready, reserveStoreReturnWindow?(ready) == true else { return false }
+        localSwitch?.returnedToOriginalAt = returned
+        localSwitch?.appStoreOriginalSince = returned
+        localSwitch?.targetSince = nil
+        localSwitch?.deadline = ready
+        return true
     }
 
     private func selectRecoveryTarget(_ recovery: SourceRecovery, for request: LocalSwitch) -> Bool {
@@ -372,7 +402,11 @@ class StateManager: ObservableObject {
         switch recovery {
         case .appStoreSearch:
             localSwitch?.appStoreExclusion = "write-not-settled"
-            logger.info("App Store search kept its original source after the complete chord; selected its exact target once")
+            if request.sawKoreanWithQueuedReturn {
+                logger.info("App Store search returned to ABC before a queued switch; selected Korean for the preceding text")
+            } else {
+                logger.info("App Store search kept its original source after the complete chord; selected its exact target once")
+            }
         case .musicSearch:
             logger.info("Music search returned to Korean after ABC; requested its exact ABC target once")
         case .chrome:
@@ -391,6 +425,7 @@ class StateManager: ObservableObject {
         let now = uptimeNanoseconds()
         guard now < request.deadline else {
             if waitForMusicReturnDwell(request, generation: generation, now: now) { return }
+            if waitForStoreReturnDwell(request, now: now) { return }
             guard isCurrentVerification(generation) else { return }
             if attemptExpiredRecovery(request, generation: generation, now: now) { return }
             if isCurrentVerification(generation) { finishLocalSwitch(confirmed: false) }
@@ -448,6 +483,16 @@ class StateManager: ObservableObject {
                     return
                 }
                 localSwitch?.waitingForStoreLeadIn = false
+                // A busy Store AX read can consume the chord's budget before
+                // Control-down. Give a verified pair one full 150ms window
+                // from the first actual edge, once and within the old deadline.
+                let ready = uptimeNanoseconds()
+                let chordDeadline = ready + Self.localTimeoutNanos
+                if ready < request.deadline, hasQueuedStoreReturn?() == true,
+                   reserveStoreReturnWindow?(chordDeadline) == true {
+                    localSwitch?.deadline = chordDeadline
+                    logger.info("App Store queued switch: search verified after lead-in; starting 150ms chord budget")
+                }
             }
         }
         guard !stopForSecureInput() else { return }
@@ -456,10 +501,24 @@ class StateManager: ObservableObject {
         let observed = inputSourceManager.currentSourceID()
         if request.recovery == .appStoreSearch {
             if observed != request.original {
-                // Only repair a chord with no response. Even one observation of
-                // the target (or an unknown source) vetoes a write for this tap.
-                localSwitch?.appStoreExclusion = observed == request.target ? "target-observed" : "unconfirmed-source"
-                localSwitch?.recovery = nil
+                // Keep a short Korean appearance eligible only after our Space
+                // down, with text and a second physical F16 already in this field.
+                if observed == request.target, request.target == "com.apple.inputmethod.Korean.2SetKorean",
+                   request.shortcut.didPostSpaceDown, request.returnedToOriginalAt == nil,
+                   !request.awaitingStoreField, hasQueuedStoreReturn?() == true {
+                    localSwitch?.sawKoreanWithQueuedReturn = true
+                } else {
+                    localSwitch?.appStoreExclusion = observed == request.target ? "target-observed" : "unconfirmed-source"
+                    localSwitch?.recovery = nil
+                }
+            } else if request.sawKoreanWithQueuedReturn, let since = request.targetSince {
+                if now - since < Self.settleNanos {
+                    localSwitch?.returnedToOriginalAt = now
+                    localSwitch?.appStoreOriginalSince = now
+                } else {
+                    localSwitch?.appStoreExclusion = "stable-target-replaced"
+                    localSwitch?.recovery = nil
+                }
             } else if request.shortcut.didPostSpaceDown && request.shortcut.finished {
                 let since = request.appStoreOriginalSince ?? now
                 localSwitch?.appStoreOriginalSince = since
