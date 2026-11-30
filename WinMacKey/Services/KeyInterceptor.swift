@@ -160,11 +160,13 @@ class KeyInterceptor: ObservableObject {
         private var element: AXUIElement?
         private var previousOutline: AXUIElement?
         private var clickedSearch: AXUIElement?
-        private var verifiedStoreSearch = false
+        private(set) var verifiedStoreSearch = false
+        private var verifiedMusicSearch = false
         var replayVerificationClient: String? {
             guard resolved, !requiresClickFocus else { return nil }
             if application.bundleIdentifier == "com.google.Chrome" { return "Chrome" }
-            return verifiedStoreSearch ? "App Store search" : nil
+            if verifiedStoreSearch { return "App Store search" }
+            return verifiedMusicSearch ? "Music search" : nil
         }
         private var click: AppStoreClick?
         var requiresClickFocus: Bool { click != nil }
@@ -258,14 +260,21 @@ class KeyInterceptor: ObservableObject {
                     element = nil
                 }
             }
-            rememberStoreSearch()
+            rememberNativeSearch()
         }
 
         // Establish the role while AX is available. A later unavailable read
         // never promotes an unidentified field to the longer search-field wait.
-        private mutating func rememberStoreSearch() {
-            guard resolved, !requiresClickFocus, application.bundleIdentifier == "com.apple.AppStore" else { return }
-            verifiedStoreSearch = searchFieldRejection(in: "com.apple.AppStore", timeout: 0.008) == nil
+        private mutating func rememberNativeSearch() {
+            guard resolved, !requiresClickFocus else { return }
+            switch application.bundleIdentifier {
+            case "com.apple.AppStore":
+                verifiedStoreSearch = searchFieldRejection(in: "com.apple.AppStore", timeout: 0.008) == nil
+            case "com.apple.Music":
+                verifiedMusicSearch = searchFieldRejection(in: "com.apple.Music", timeout: 0.008) == nil
+            default:
+                break
+            }
         }
 
         func searchFieldRejection(in bundle: String, timeout: Float) -> String? {
@@ -312,7 +321,7 @@ class KeyInterceptor: ObservableObject {
                 invalidated = true
                 return nil
             }
-            copy.rememberStoreSearch()
+            copy.rememberNativeSearch()
             return copy
         }
 
@@ -387,6 +396,7 @@ class KeyInterceptor: ObservableObject {
     private var replayFieldDeadline: UInt64?
     private var localReplayFocus: LocalReplayFocus?
     private var preparedAppStoreSearch: (window: UInt64, focus: LocalReplayFocus)?
+    private var previousAppStoreSearch: LocalReplayFocus?
     private var bufferedReplayWindow: BufferedReplayWindow = .none
     private var bufferedReplayStartedAt: UInt64 = 0
 
@@ -889,6 +899,15 @@ class KeyInterceptor: ObservableObject {
             scheduleBufferedReplayFlush(after: 0.070, reason: "local-switch-timeout")
         }
         return true
+    }
+
+    func firstStoreSearchLeadIn() -> UInt64 {
+        guard let focus = localReplayFocus, focus.verifiedStoreSearch, focus.isForegroundOwner, focus.sameClickEpoch,
+              previousAppStoreSearch.map({ focus.ownsSameField(as: $0) }) != true else { return 0 }
+        previousAppStoreSearch = focus
+        let delay: UInt64 = 120_000_000
+        scheduleBufferedReplayFlush(after: 0.165 + Double(delay) / 1_000_000_000, reason: "local-switch-timeout")
+        return delay
     }
 
     private func hasRecoveryIntervention(includingTrigger: Bool) -> Bool {
@@ -1499,7 +1518,7 @@ class KeyInterceptor: ObservableObject {
 
     private func awaitReplayField(_ focus: LocalReplayFocus, reason: String, started: UInt64) {
         let anchored = focus.requiresClickFocus && focus.resolved
-        // Chrome and the native App Store search can stop answering AX for
+        // Chrome and native search fields can stop answering AX for
         // over half a second after switching, then report the identical field.
         let client = focus.replayVerificationClient
         let budget: UInt64 = client != nil ? 800_000_000 : (anchored ? 750_000_000 : 80_000_000)

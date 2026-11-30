@@ -13,10 +13,12 @@ enum Probe {
     struct Focus {
         private var original: String?
         var resolved: Bool { original != nil }
+        var verifiedStoreSearch: Bool { bundle == "com.apple.AppStore" && original == "search" }
         var replayVerificationClient: String? {
             guard resolved, !requiresClickFocus else { return nil }
             if bundle == "com.google.Chrome" { return "Chrome" }
-            return bundle == "com.apple.AppStore" && original == "search" ? "App Store search" : nil
+            if verifiedStoreSearch { return "App Store search" }
+            return bundle == "com.apple.Music" && original == "search" ? "Music search" : nil
         }
         var isForegroundOwner: Bool { Probe.appActive }
         let application = Origin()
@@ -242,10 +244,10 @@ enum Probe {
         }
     }
 
-    @MainActor private static func testDelayedStoreSearchReplay() {
+    @MainActor private static func testDelayedNativeSearchReplay(in bundle: String) {
         for end in ["same", "return to Korean", "other field", "non-search", "secure"] {
             let start = end == "return to Korean" ? "A" : "K"
-            let f = Fixture(start, "com.apple.AppStore")
+            let f = Fixture(start, bundle)
             field = end == "non-search" ? "a text field outside search" : "search"
             // Model the native suggestion refresh after the first committed B.
             // Keep the physical B keyup, Z and period in their original order.
@@ -476,7 +478,8 @@ enum Probe {
             if change == "secure" { precondition(out.last?.via == "origin") }
         }
         testDelayedChromeReplay()
-        testDelayedStoreSearchReplay()
+        testDelayedNativeSearchReplay(in: "com.apple.AppStore")
+        testDelayedNativeSearchReplay(in: "com.apple.Music")
         let secureStart = Fixture("A", "com.google.Chrome")
         secureInputEnabled = true
         tap(secureStart.app, kVK_F16)

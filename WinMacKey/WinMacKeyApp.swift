@@ -279,6 +279,9 @@ class AppState: ObservableObject {
         stateManager.prepareSearchRecovery = { [weak self] bundle, reserveWindow, cutoff in
             self?.keyInterceptor.prepareLocalSourceRecovery(searchIn: bundle, reserveVerificationWindow: reserveWindow, before: cutoff)
         }
+        stateManager.firstStoreSearchLeadIn = { [weak self] in
+            self?.keyInterceptor.firstStoreSearchLeadIn() ?? 0
+        }
         stateManager.onLocalSwitchUnconfirmed = { [weak self] in
             self?.keyInterceptor.endUnconfirmedInputSourceCommitWindow()
         }
@@ -812,7 +815,7 @@ class AppState: ObservableObject {
             task.waitUntilExit()
 
             guard let output = String(data: data, encoding: .utf8) else { return [] }
-            let fm = FileManager.default
+            var seen = Set<URL>()
 
             return output.split(whereSeparator: \.isNewline)
                 .compactMap { line -> URL? in
@@ -827,7 +830,11 @@ class AppState: ObservableObject {
                     ]
                     if excluded.contains(where: { path.contains($0) }) { return nil }
                     let url = URL(fileURLWithPath: path).resolvingSymlinksInPath().standardizedFileURL
-                    return fm.fileExists(atPath: url.path) ? url : nil
+                    // Spotlight also indexes archived, renamed bundles and stale paths.
+                    guard url.pathExtension.lowercased() == "app",
+                          Bundle(url: url)?.bundleIdentifier == bundleID,
+                          seen.insert(url).inserted else { return nil }
+                    return url
                 }
         } catch {
             return []

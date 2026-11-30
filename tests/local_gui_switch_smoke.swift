@@ -130,6 +130,7 @@ private enum LocalGUISwitchSmoke {
     static func main() async {
         chordSpacingAndCleanup()
         await bothDirections()
+        await coldStoreSearchLeadIn()
         await staleSourceAndRollback()
         await exactEnglishRecovery()
         await musicSearchRecovery()
@@ -138,6 +139,26 @@ private enum LocalGUISwitchSmoke {
         await interruption()
         otherRoutes()
         print("local_gui_switch_smoke: PASS (native chord timing, modifier cleanup, target verification, scope)")
+    }
+
+    private static func coldStoreSearchLeadIn() async {
+        let coldStore = Trial(abc)
+        coldStore.state.firstStoreSearchLeadIn = { ns(120) }
+        coldStore.state.prepareSearchRecovery = { bundle, _, _ in bundle == store }
+        coldStore.onPhase = { [unowned coldStore] phase in
+            if phase == "Space↓" { coldStore.inputs.selected = korean }
+        }
+        coldStore.press(store)
+        await coldStore.finish()
+        precondition(coldStore.phases == completeChord && coldStore.phaseTimes.first == 120)
+        precondition(coldStore.completedAt.count == 1 && coldStore.inputs.recoveryCalls == 0)
+
+        let changed = Trial(abc)
+        changed.state.firstStoreSearchLeadIn = { ns(120) }
+        changed.state.prepareSearchRecovery = { _, _, _ in false }
+        changed.press(store)
+        await changed.finish()
+        precondition(changed.phases.isEmpty && changed.unconfirmed == 1 && changed.inputs.recoveryCalls == 0)
     }
 
     private static func chordSpacingAndCleanup() {

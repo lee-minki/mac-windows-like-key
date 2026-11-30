@@ -20,6 +20,7 @@ class StateManager: ObservableObject {
     var verifyBusyAppStoreSearch: ((_ cutoff: UInt64, _ ready: @escaping (Bool) -> Void) -> Bool)?
     var prepareEnglishRecovery: (() -> Bool)?
     var prepareSearchRecovery: ((_ bundle: String, _ reserveVerificationWindow: Bool, _ cutoff: UInt64) -> Bool?)?
+    var firstStoreSearchLeadIn: (() -> UInt64)?
     
     /// 현재 입력 소스 표시 이름 (UI 바인딩용)
     @Published var currentSourceName: String = ""
@@ -49,9 +50,11 @@ class StateManager: ObservableObject {
         var checkedAppStoreField = false
         var awaitingStoreField = false
         let focusDeadline: UInt64?
-        let beginAt: UInt64
+        var beginAt: UInt64
         let isFocused: () -> Bool
         let shortcut: LocalInputShortcut
+        var shouldCheckStoreLeadIn: Bool
+        var waitingForStoreLeadIn = false
         var acquiredFocus = false
         var targetSince: UInt64?
     }
@@ -162,7 +165,7 @@ class StateManager: ObservableObject {
                 let target = source == inputSourceManager.source1ID ? inputSourceManager.source2ID : inputSourceManager.source1ID
                 let recovery = target == "com.apple.keylayout.ABC" || app == "com.apple.AppStore"
                     ? SourceRecovery(rawValue: app) : nil
-                beginLocalSwitch(from: source, to: target, selectNotBefore: selectNotBefore,
+                beginLocalSwitch(from: source, to: target, bundle: app, selectNotBefore: selectNotBefore,
                                  recovery: recovery, isFocused: isRequestFocused)
                 return
             }
@@ -227,7 +230,7 @@ class StateManager: ObservableObject {
         }
     }
 
-    private func beginLocalSwitch(from source: String, to target: String, selectNotBefore: UInt64,
+    private func beginLocalSwitch(from source: String, to target: String, bundle: String, selectNotBefore: UInt64,
                                   recovery: SourceRecovery?, isFocused: @escaping () -> Bool) {
         guard isFocused(), let shortcut = inputSourceManager.makeLocalInputShortcut() else {
             finishLocalSwitch(confirmed: false)
@@ -253,7 +256,8 @@ class StateManager: ObservableObject {
                                   recovery: recovery,
                                   focusDeadline: focusDeadline,
                                   beginAt: min(selectNotBefore, now + 25_000_000),
-                                  isFocused: isFocused, shortcut: shortcut)
+                                  isFocused: isFocused, shortcut: shortcut,
+                                  shouldCheckStoreLeadIn: bundle == "com.apple.AppStore" && source == "com.apple.keylayout.ABC")
         logger.info("Local GUI switch requested: from=\(source, privacy: .public) target=\(target, privacy: .public) coldFocus=\(cold)")
         updateLocalSwitch(generation: generation)
         guard generation == verificationGeneration else { return }
@@ -426,6 +430,24 @@ class StateManager: ObservableObject {
             } else if pendingSource != request.original {
                 finishLocalSwitch(confirmed: false)
                 return
+            } else if request.shouldCheckStoreLeadIn {
+                localSwitch?.shouldCheckStoreLeadIn = false
+                if let delay = firstStoreSearchLeadIn?(), delay > 0 {
+                    localSwitch?.beginAt = now + delay
+                    localSwitch?.deadline = now + delay + Self.localTimeoutNanos
+                    localSwitch?.waitingForStoreLeadIn = true
+                    return
+                }
+            }
+            if request.waitingForStoreLeadIn, pendingSource == request.original {
+                let sameSearch = prepareSearchRecovery?(SourceRecovery.appStoreSearch.rawValue, false, request.deadline)
+                guard isCurrentVerification(generation), request.isFocused() else { return }
+                if sameSearch == nil { return }
+                guard sameSearch == true else {
+                    finishLocalSwitch(confirmed: false)
+                    return
+                }
+                localSwitch?.waitingForStoreLeadIn = false
             }
         }
         guard !stopForSecureInput() else { return }
