@@ -92,8 +92,9 @@ enum Probe {
     struct Observed {
         let code: Int
         let type: CGEventType
-        let shifted: Bool
-        let controlled: Bool
+        let flags: CGEventFlags
+        var shifted: Bool { flags.contains(.maskShift) }
+        var controlled: Bool { flags.contains(.maskControl) }
         var down: Bool { type == .keyDown }
         let language: String
         let via: String
@@ -140,8 +141,7 @@ enum Probe {
 
     static func record(_ event: CGEvent, via: String) {
         out.append(Observed(code: Int(event.getIntegerValueField(.keyboardEventKeycode)),
-                            type: event.type, shifted: event.flags.contains(.maskShift),
-                            controlled: event.flags.contains(.maskControl), language: language, via: via))
+                            type: event.type, flags: event.flags, language: language, via: via))
         afterDelivery?(Int(event.getIntegerValueField(.keyboardEventKeycode)), event.type, via)
     }
 
@@ -232,6 +232,21 @@ enum Probe {
             precondition(out[2].shifted == flags.contains(.maskShift))
             precondition(out.allSatisfy { $0.via == "replay" } && !f.inputs.controlHeld)
         }
+
+        // A programmatic focus departure can take place entirely between
+        // AX polls. Once another editor is positively identified, returning to
+        // the first editor must not deliver that previous generation's key.
+        let roundTrip = Fixture("A", "com.google.Chrome")
+        roundTrip.beforeReplay = { busyReplayReads(for: 320) }
+        tap(roundTrip.app, kVK_F16)
+        tap(roundTrip.app, kVK_ANSI_X)
+        waitUntil { unavailableReplayReads >= 2 }
+        field = "second field"
+        roundTrip.app.cancelForChromeEditorChange()
+        field = "original"
+        tap(roundTrip.app, kVK_ANSI_P)
+        waitUntil { roundTrip.app.activeBufferedReplayWindowForTesting == "none" }
+        precondition(out.map(\.code) == [kVK_ANSI_P, kVK_ANSI_P] && out.allSatisfy { $0.via == "pass" })
 
         for interruption in ["different field", "click", "tab", "secure", "different app", "deadline"] {
             let f = Fixture("A", "com.google.Chrome")
@@ -364,6 +379,44 @@ enum Probe {
         }
     }
 
+    @MainActor private static func testEditingShortcutsDuringReplay() {
+        let shortcuts: [(Int, CGEventFlags)] = [(kVK_ANSI_A, .maskCommand), (kVK_ANSI_Z, .maskCommand),
+                                                (kVK_ANSI_Z, [.maskCommand, .maskShift])]
+        for (key, flags) in shortcuts {
+            let fixture = Fixture("A", "com.google.Chrome")
+            let prior = [kVK_ANSI_R, kVK_ANSI_K, kVK_ANSI_Q, kVK_ANSI_T, kVK_ANSI_Period]
+            var chord: [(Int, CGEventType, CGEventFlags)] = [(kVK_Command, .flagsChanged, .maskCommand)]
+            if flags.contains(.maskShift) { chord.append((kVK_Shift, .flagsChanged, flags)) }
+            chord += [(key, .keyDown, flags), (key, .keyUp, flags)]
+            if flags.contains(.maskShift) { chord.append((kVK_Shift, .flagsChanged, .maskCommand)) }
+            chord.append((kVK_Command, .flagsChanged, []))
+            afterDelivery = { [chord] code, type, via in
+                guard code == kVK_ANSI_Period, type == .keyDown, via == "replay" else { return }
+                afterDelivery = nil
+                DispatchQueue.main.async {
+                    for (code, type, flags) in chord {
+                        let event = CGEvent(keyboardEventSource: isolated, virtualKey: CGKeyCode(code),
+                                            keyDown: type != .keyUp)!
+                        event.type = type
+                        event.flags = flags
+                        fixture.app.feed(event)
+                    }
+                    tap(fixture.app, kVK_ANSI_X)
+                }
+            }
+            tap(fixture.app, kVK_F16)
+            for code in prior { tap(fixture.app, code) }
+            waitUntil { out.last?.code == kVK_ANSI_X && out.last?.type == .keyUp }
+            let expected = prior.flatMap { [$0, $0] } + chord.map { $0.0 } + [kVK_ANSI_X, kVK_ANSI_X]
+            precondition(out.map(\.code) == expected)
+            for (observed, edge) in zip(out.dropFirst(prior.count * 2), chord) {
+                precondition(observed.type == edge.1 && observed.flags == edge.2)
+            }
+            precondition(out.suffix(2).allSatisfy { $0.language == "K" && $0.flags.isEmpty })
+            precondition(!fixture.inputs.controlHeld)
+        }
+    }
+
     @MainActor static func main() {
         // This fixture exercises real 2–165ms run-loop deadlines. A background
         // command can otherwise get tens of milliseconds of timer coalescing.
@@ -373,6 +426,7 @@ enum Probe {
         HIDRemapper.skipExternalHidutilCallsForTesting = true
         testInputArrivingDuringReplay()
         testPhysicalShortcutsDuringReplay()
+        testEditingShortcutsDuringReplay()
         for bundle in ["com.google.Chrome", "com.apple.AppStore"] {
             for start in ["A", "K"] {
                 let next = start == "A" ? "K" : "A"

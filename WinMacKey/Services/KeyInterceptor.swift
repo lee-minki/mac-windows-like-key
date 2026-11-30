@@ -289,6 +289,15 @@ class KeyInterceptor: ObservableObject {
             return subrole == kAXSearchFieldSubrole ? nil : "subrole-different"
         }
 
+        // Chromium posts AXFocusedUIElementChanged on the element that gained
+        // focus. Checking the event's object preserves a departure even when the
+        // original field is focused again by the time a replay worker replies.
+        func notifiedOfDifferentEditor(_ candidate: AXUIElement) -> Bool {
+            guard let element, !CFEqual(element, candidate),
+                  let role = Self.attribute(kAXRoleAttribute as CFString, of: candidate) as? String else { return false }
+            return role == kAXTextAreaRole || role == kAXTextFieldRole || role == kAXComboBoxRole
+        }
+
         func ownsSameField(as other: Self) -> Bool {
             guard application.processIdentifier == other.application.processIdentifier,
                   let element, let otherElement = other.element else { return false }
@@ -394,6 +403,10 @@ class KeyInterceptor: ObservableObject {
         pendingFocusRead && localReplayFocus?.replayVerificationClient != nil
     }
     private var replayFieldDeadline: UInt64?
+    #if !WINMACKEY_LOCAL_GUI_REPLAY_TEST
+    // Bound to one Chrome PID and to the lifetime of its input-source buffer.
+    private var chromeFocusObserver: AXObserver?
+    #endif
     private var localReplayFocus: LocalReplayFocus?
     private var preparedAppStoreSearch: (window: UInt64, focus: LocalReplayFocus)?
     private var previousAppStoreSearch: LocalReplayFocus?
@@ -803,6 +816,34 @@ class KeyInterceptor: ObservableObject {
         )
     }
 
+    #if !WINMACKEY_LOCAL_GUI_REPLAY_TEST
+    private func observeChromeFocus(in application: NSRunningApplication) {
+        guard application.bundleIdentifier == "com.google.Chrome" else { return }
+        let pid = application.processIdentifier
+        var candidate: AXObserver?
+        let status = AXObserverCreate(pid, { observer, element, _, context in
+            guard let context else { return }
+            let engine = Unmanaged<KeyInterceptor>.fromOpaque(context).takeUnretainedValue()
+            guard engine.chromeFocusObserver === observer, let focus = engine.localReplayFocus,
+                  focus.isForegroundOwner, focus.notifiedOfDifferentEditor(element) else { return }
+            engine.cancelForChromeEditorChange()
+        }, &candidate)
+        guard status == .success, let observer = candidate else { return }
+        let applicationElement = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(applicationElement, 0.008)
+        guard AXObserverAddNotification(observer, applicationElement, kAXFocusedUIElementChangedNotification as CFString,
+                                        Unmanaged.passUnretained(self).toOpaque()) == .success else { return }
+        chromeFocusObserver = observer
+        CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .commonModes)
+    }
+    #endif
+
+    func cancelForChromeEditorChange() {
+        guard bufferedReplayWindow == .inputSourceCommit,
+              localReplayFocus?.replayVerificationClient == "Chrome" else { return }
+        abandonLocalField()
+    }
+
     func bindLocalInputBuffer(to application: NSRunningApplication?) -> Bool {
         guard bufferedReplayWindow == .inputSourceCommit,
               let application else { return false }
@@ -814,6 +855,9 @@ class KeyInterceptor: ObservableObject {
         replayFieldDeadline = nil
         let focus = LocalReplayFocus(application, click: click)
         localReplayFocus = focus
+        #if !WINMACKEY_LOCAL_GUI_REPLAY_TEST
+        observeChromeFocus(in: application)
+        #endif
         checkLocalFieldAfterClick = false
         let wait = focus.resolved ? 0 : localFocusWaitNanos
         initialFocusRead = focus.resolved ? nil : InitialFocusRead(focus: focus, budget: wait)
@@ -1670,6 +1714,12 @@ class KeyInterceptor: ObservableObject {
         assert(Thread.isMainThread, "cancelPendingBufferedReplay must run on main thread (buffered replay contract)")
         bufferedFlushWorkItem?.cancel()
         bufferedFlushWorkItem = nil
+        #if !WINMACKEY_LOCAL_GUI_REPLAY_TEST
+        if let observer = chromeFocusObserver {
+            CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .commonModes)
+            chromeFocusObserver = nil
+        }
+        #endif
         if dropBufferedEvents, let focus = localReplayFocus {
             releaseOnlyPreviouslyDeliveredKeys(bufferedKeyEvents[...], in: focus)
         }
