@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ---
 
+## [1.8.9] — 2026-11-30
+
+### Fixed
+
+- 새 App Store 검색칸에서 오른쪽 Command로 ABC에서 두벌식으로 전환한 직후 첫 글자가 영어로 들어가는 경우를 줄였습니다. 같은 검색칸과 입력 소스를 확인한 뒤 이어 친 글자를 전달합니다. [이슈 #12](https://github.com/lee-minki/mac-windows-like-key/issues/12)
+- Chrome, Apple Music, App Store에서 전환 뒤 같은 입력칸이 잠시 응답하지 않아 모음, 받침, 기호가 빠지는 경우에 보류한 키를 이어 보냅니다. 다른 입력칸이나 보안 입력으로 이동하면 이전 키는 취소합니다. Chrome에서 글자가 늦게 표시되는 현상은 계속 추적합니다. [이슈 #6](https://github.com/lee-minki/mac-windows-like-key/issues/6) · [이슈 #13](https://github.com/lee-minki/mac-windows-like-key/issues/13)
+- 이름을 바꿔 저장한 검증 백업을 메뉴 막대의 설치 개수에서 제외했습니다. [이슈 #14](https://github.com/lee-minki/mac-windows-like-key/issues/14)
+
+---
+
 ## [1.8.8] — 2026-11-29
 
 ### Fixed
