@@ -15,6 +15,7 @@
 		AAA00011 /* ContextManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = AAA00012; };
 		AAA00013 /* PermissionGuideView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AAA00014; };
 		AAA00015 /* MenuBarView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AAA00016; };
+		DBC00001 /* WorkspaceStyle.swift in Sources */ = {isa = PBXBuildFile; fileRef = DBC00002; };
 		AAA00017 /* DashboardView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AAA00018; };
 		AAA00019 /* EventViewerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AAA00020; };
 		AAA00021 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = AAA00022; };
@@ -51,6 +52,7 @@
 		AAA00012 /* ContextManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContextManager.swift; sourceTree = "<group>"; };
 		AAA00014 /* PermissionGuideView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PermissionGuideView.swift; sourceTree = "<group>"; };
 		AAA00016 /* MenuBarView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MenuBarView.swift; sourceTree = "<group>"; };
+		DBC00002 /* WorkspaceStyle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceStyle.swift; sourceTree = "<group>"; };
 		AAA00018 /* DashboardView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DashboardView.swift; sourceTree = "<group>"; };
 		AAA00020 /* EventViewerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EventViewerView.swift; sourceTree = "<group>"; };
 		AAA00022 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
@@ -171,6 +173,7 @@
 				38E664C16D0C4B9AB8C6CEC4 /* ModifierLayoutView.swift */,
 				AAA00014 /* PermissionGuideView.swift */,
 				AAA00016 /* MenuBarView.swift */,
+				DBC00002 /* WorkspaceStyle.swift */,
 				AAA00018 /* DashboardView.swift */,
 				AAA00020 /* EventViewerView.swift */,
 				BBB00004 /* UpdateView.swift */,
@@ -274,6 +277,7 @@
 				AAA00011 /* ContextManager.swift in Sources */,
 				AAA00013 /* PermissionGuideView.swift in Sources */,
 				AAA00015 /* MenuBarView.swift in Sources */,
+				DBC00001 /* WorkspaceStyle.swift in Sources */,
 				AAA00017 /* DashboardView.swift in Sources */,
 				AAA00019 /* EventViewerView.swift in Sources */,
 				BBB00001 /* UpdateService.swift in Sources */,
@@ -424,7 +428,7 @@
 				CODE_SIGN_ENTITLEMENTS = WinMacKey/WinMacKey.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 32;
+				CURRENT_PROJECT_VERSION = 33;
 				DEVELOPMENT_TEAM = "";
 				ENABLE_HARDENED_RUNTIME = YES;
 				GENERATE_INFOPLIST_FILE = NO;
@@ -435,7 +439,7 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 1.8.9;
+				MARKETING_VERSION = 1.8.10;
 				PRODUCT_BUNDLE_IDENTIFIER = com.winmackey.app;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = YES;
@@ -451,7 +455,7 @@
 				CODE_SIGN_ENTITLEMENTS = WinMacKey/WinMacKey.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 32;
+				CURRENT_PROJECT_VERSION = 33;
 				DEVELOPMENT_TEAM = "";
 				ENABLE_HARDENED_RUNTIME = YES;
 				GENERATE_INFOPLIST_FILE = NO;
@@ -462,7 +466,7 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 1.8.9;
+				MARKETING_VERSION = 1.8.10;
 				PRODUCT_BUNDLE_IDENTIFIER = com.winmackey.app;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = YES;

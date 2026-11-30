@@ -28,7 +28,7 @@ struct DoctorView: View {
             // Footer
             footer
         }
-        .frame(width: 560, height: 480)
+        .frame(minWidth: 555, minHeight: 435)
         .onAppear {
             doctor.runAllChecks(appState: appState)
         }
@@ -63,17 +63,8 @@ struct DoctorView: View {
     
     private var header: some View {
         HStack(spacing: 12) {
-            Image(systemName: "stethoscope")
-                .font(.system(size: 32))
-                .foregroundStyle(.blue)
-            
-            VStack(alignment: .leading, spacing: 2) {
-                Text("WinMac Key Doctor")
-                    .font(.title2.bold())
-                Text("시스템 건강 상태를 진단하고 문제를 해결합니다.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
+            WorkspaceIcon(symbol: "stethoscope", tint: .accentColor, size: 40)
+            WorkspaceHeading(title: "Doctor", subtitle: "입력 엔진과 시스템 설정 진단")
             
             Spacer()
             
@@ -141,7 +132,8 @@ struct DoctorView: View {
                     checkRow(check)
                 }
             }
-            .padding(.vertical, 8)
+            .workspacePanel()
+            .padding(12)
         }
     }
     

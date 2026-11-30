@@ -4,6 +4,13 @@ import SwiftUI
 /// 키 입력 딜레이 및 스캔코드를 실시간 모니터링합니다.
 struct EventViewerView: View {
     @EnvironmentObject var appState: AppState
+    var body: some View {
+        EventViewerContent(interceptor: appState.keyInterceptor)
+    }
+}
+
+private struct EventViewerContent: View {
+    @ObservedObject var interceptor: KeyInterceptor
     @State private var isCapturing = true
     @State private var pausedEvents: [KeyEvent]? = nil  // nil = not paused
     @State private var filterText = ""
@@ -11,7 +18,7 @@ struct EventViewerView: View {
     @AppStorage("eventViewerAlwaysOnTop") private var alwaysOnTop = false
     
     var filteredEvents: [KeyEvent] {
-        var events = pausedEvents ?? appState.keyInterceptor.events
+        var events = pausedEvents ?? interceptor.events
         
         if showOnlyMapped {
             events = events.filter { $0.rawKey != $0.mappedKey }
@@ -30,20 +37,32 @@ struct EventViewerView: View {
     
     var body: some View {
         VStack(spacing: 0) {
-            // 툴바
+            HStack(spacing: 11) {
+                WorkspaceIcon(symbol: "waveform.path.ecg", tint: .accentColor, size: 36)
+                WorkspaceHeading(title: "Event Viewer")
+                Spacer()
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 13)
             toolbar
             
             Divider()
             
-            // 이벤트 테이블
             eventTable
+                .overlay {
+                    if filteredEvents.isEmpty {
+                        ContentUnavailableView(filterText.isEmpty && !showOnlyMapped ? "표시할 이벤트가 없습니다" : "일치하는 이벤트가 없습니다",
+                                               systemImage: "waveform.path.ecg")
+                        .allowsHitTesting(false)
+                    }
+                }
             
             Divider()
             
             // 상태 바
             statusBar
         }
-        .frame(minWidth: 600, minHeight: 400)
+        .frame(minWidth: 690, minHeight: 400)
         .onChange(of: alwaysOnTop, initial: true) { _, newValue in
             setWindowLevel(alwaysOnTop: newValue)
         }
@@ -57,30 +76,30 @@ struct EventViewerView: View {
     private var toolbar: some View {
         HStack(spacing: 12) {
             Button(action: clearLog) {
-                Label("Clear", systemImage: "trash")
+                Label("지우기", systemImage: "trash")
             }
             .buttonStyle(.bordered)
             
             Button(action: toggleCapture) {
-                Label(isCapturing ? "Pause" : "Resume", systemImage: isCapturing ? "pause.fill" : "play.fill")
+                Label(isCapturing ? "일시 정지" : "다시 보기", systemImage: isCapturing ? "pause.fill" : "play.fill")
             }
             .buttonStyle(.borderedProminent)
-            .tint(isCapturing ? .blue : .gray)
+            .tint(isCapturing ? .accentColor : .gray)
             
             Button(action: copyAsJSON) {
-                Label("Copy JSON", systemImage: "doc.on.clipboard")
+                Label("JSON 복사", systemImage: "doc.on.clipboard")
             }
             .buttonStyle(.bordered)
             
             Spacer()
             
-            Toggle("Always on Top", isOn: $alwaysOnTop)
+            Toggle("항상 위에", isOn: $alwaysOnTop)
                 .toggleStyle(.checkbox)
                 
-            Toggle("Mapped Only", isOn: $showOnlyMapped)
+            Toggle("변환만", isOn: $showOnlyMapped)
                 .toggleStyle(.checkbox)
             
-            TextField("Filter...", text: $filterText)
+            TextField("앱 또는 키 코드", text: $filterText)
                 .textFieldStyle(.roundedBorder)
                 .frame(width: 150)
         }
@@ -99,7 +118,7 @@ struct EventViewerView: View {
                 tableHeader("RAW", width: 60)
                 tableHeader("MAPPED", width: 60)
                 tableHeader("KB_TYPE", width: 70)
-                tableHeader("LATENCY", width: 70)
+                tableHeader("엔진 처리", width: 70)
                 tableHeader("APP", width: nil)
             }
             .background(Color(nsColor: .controlBackgroundColor))
@@ -116,7 +135,7 @@ struct EventViewerView: View {
                         }
                     }
                 }
-                .onChange(of: appState.keyInterceptor.events.count) { _, _ in
+                .onChange(of: interceptor.events.last?.id) { _, _ in
                     if isCapturing, let newestEvent = filteredEvents.last {
                         withAnimation(.easeOut(duration: 0.1)) {
                             proxy.scrollTo(newestEvent.id, anchor: .top)
@@ -201,34 +220,31 @@ struct EventViewerView: View {
                 Circle()
                     .fill(isCapturing ? .green : .gray)
                     .frame(width: 6, height: 6)
-                Text(isCapturing ? "Capturing" : "Stopped")
+                Text(isCapturing ? "실시간" : "일시 정지")
                     .font(.caption)
             }
             
             Divider()
                 .frame(height: 12)
             
-            Text("Total: \(appState.keyInterceptor.totalEventCount)")
+            Text("전체 \(interceptor.totalEventCount)개")
                 .font(.caption)
             
             Divider()
                 .frame(height: 12)
             
-            Text(String(format: "Avg: %.2f ms", appState.keyInterceptor.averageLatencyMs))
+            Text(String(format: "평균 엔진 처리 %.2f ms", interceptor.averageLatencyMs))
                 .font(.system(.caption, design: .monospaced))
                 .foregroundStyle(.green)
             
             Divider()
                 .frame(height: 12)
             
-            Text("Filtered: \(filteredEvents.count)")
+            Text("표시 \(filteredEvents.count)개")
                 .font(.caption)
             
             Spacer()
             
-            Text("CPU: <0.5%")
-                .font(.caption)
-                .foregroundStyle(.secondary)
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
@@ -238,7 +254,7 @@ struct EventViewerView: View {
     // MARK: - Actions
     
     private func clearLog() {
-        appState.keyInterceptor.clearEvents()
+        interceptor.clearEvents()
     }
     
     private func toggleCapture() {
@@ -248,12 +264,12 @@ struct EventViewerView: View {
             pausedEvents = nil
         } else {
             // Pause: 현재 이벤트 목록을 스냅샷으로 고정 → 새 이벤트가 표시에 반영되지 않음
-            pausedEvents = appState.keyInterceptor.events
+            pausedEvents = interceptor.events
         }
     }
     
     private func copyAsJSON() {
-        if let json = appState.keyInterceptor.exportEventsAsJSON() {
+        if let json = interceptor.exportEventsAsJSON() {
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(json, forType: .string)
         }

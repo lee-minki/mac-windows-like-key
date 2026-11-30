@@ -67,7 +67,7 @@ struct WinMacKeyApp: App {
             DashboardView()
                 .environmentObject(appState)
         }
-        .defaultSize(width: 550, height: 450)
+        .defaultSize(width: 850, height: 610)
         
         // Event Viewer Window
         Window("Event Viewer", id: "event-viewer") {
@@ -81,14 +81,14 @@ struct WinMacKeyApp: App {
             UpdateView()
                 .environmentObject(appState)
         }
-        .defaultSize(width: 400, height: 350)
+        .defaultSize(width: 450, height: 470)
         .windowResizability(.contentSize)
         
         // Help Window
         Window("도움말", id: "help-window") {
             HelpView()
         }
-        .defaultSize(width: 620, height: 520)
+        .defaultSize(width: 760, height: 540)
         
         // Doctor Window
         Window("Doctor", id: "doctor-window") {
@@ -108,7 +108,7 @@ struct WinMacKeyApp: App {
             SetupCheckView()
                 .environmentObject(appState)
         }
-        .defaultSize(width: 500, height: 440)
+        .defaultSize(width: 560, height: 460)
         .windowResizability(.contentSize)
 
         // 첫 실행 환영/라이선스 Window (v1.4.2)
@@ -116,7 +116,7 @@ struct WinMacKeyApp: App {
             FirstRunView()
                 .environmentObject(appState)
         }
-        .defaultSize(width: 500, height: 440)
+        .defaultSize(width: 560, height: 460)
         .windowResizability(.contentSize)
     }
 }
@@ -893,6 +893,7 @@ struct MenuBarLabelView: View {
                     .opacity(0.45)
             }
         }
+        .accessibilityLabel(appState.isEngineRunning ? "WinMac Key, 입력 엔진 실행 중" : "WinMac Key, 입력 엔진 중지됨")
         .onAppear {
             appState.doctorWindowOpener = {
                 openWindow(id: "doctor-window")

@@ -1,168 +1,137 @@
 import SwiftUI
 
-/// SCR-03: 메인 대시보드
-/// 앱별 매핑 프로필 설정 및 'The Silencer' 활성화
+private enum SettingsSection: String, CaseIterable, Identifiable {
+    case general = "일반"
+    case layout = "키보드 레이아웃"
+    case profiles = "프로필"
+    case debug = "디버그"
+
+    var id: Self { self }
+
+    var symbol: String {
+        switch self {
+        case .general: "slider.horizontal.3"
+        case .layout: "keyboard"
+        case .profiles: "rectangle.stack"
+        case .debug: "waveform.path.ecg"
+        }
+    }
+}
+
 struct DashboardView: View {
     @EnvironmentObject var appState: AppState
     @Environment(\.openWindow) var openWindow
     @AppStorage(ScrollDirection.mouseKey) private var reverseMouse = true
     @AppStorage(ScrollDirection.trackpadKey) private var reverseTrackpad = false
-    @State private var selectedTab = 0
-    @AppStorage("eventViewerAlwaysOnTop") private var eventViewerAlwaysOnTop: Bool = false
+    @State private var selectedSection: SettingsSection = .general
 
     /// 키보드 바인딩 capture sheet 가 띄워질 대상 프로필.
     /// nil 이면 sheet 닫힘. 키보드 바인딩 UX 의 핵심 state.
     @State private var bindingTargetProfile: SavedKeyboardProfile?
 
-    private var triggerShortcutDescription: String {
-        "Right Command → Ctrl+Space (Mac) / F16 (VDI)"
-    }
-    
     var body: some View {
-        TabView(selection: $selectedTab) {
-            generalTab
-                .tabItem {
-                    Label("General", systemImage: "gear")
+        HStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 8) {
+                    WorkspaceIcon(symbol: "command", tint: .accentColor, size: 31)
+                    Text("WinMac Key").font(.headline)
                 }
-                .tag(0)
-            
-            profilesTab
-                .tabItem {
-                    Label("Profiles", systemImage: "person.2")
+                .padding(.leading, 14)
+                .padding(.top, 18)
+
+                WorkspaceSidebarItems(items: SettingsSection.allCases, selection: selectedSection,
+                                      title: \.rawValue, symbol: \.symbol) { selectedSection = $0 }
+                Spacer()
+
+                Button {
+                    openWindow(id: "help-window")
+                } label: {
+                    Label("도움말", systemImage: "book")
                 }
-                .tag(1)
-            
-            debugTab
-                .tabItem {
-                    Label("Debug", systemImage: "ant")
+                .buttonStyle(.borderless)
+                .padding(15)
+            }
+            .frame(width: 164)
+            .background(.regularMaterial)
+
+            Divider()
+
+            // Keep the mapping wizard and profile list mounted when navigating away.
+            ZStack {
+                page(.general) { generalTab }
+                page(.layout) {
+                    ScrollView {
+                        ModifierLayoutView()
+                            .padding(4)
+                            .workspacePanel()
+                            .padding(20)
+                    }
                 }
-                .tag(2)
+                page(.profiles) { profilesTab }
+                page(.debug) { ScrollView { debugTab } }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Color(nsColor: .windowBackgroundColor))
         }
-        .frame(minWidth: 680, minHeight: 540)  // v1.8.0 — 위자드 v2 (라디오 + 적응형 표 + 외장 바인딩) 가 잘리지 않도록 너비 확보
-        // P2 / M3 — first-seen prompt (보조 — MenuBarView 가 주).
-        // Settings 윈도우가 열려 있을 때 새 키보드 입력이 오면 여기서도 sheet 표시.
+        .frame(minWidth: 780, minHeight: 510)
         .sheet(item: $appState.firstSeenKeyboardCandidate) { device in
             FirstSeenKeyboardPromptView(device: device)
                 .environmentObject(appState)
         }
     }
     
-    // MARK: - General Tab
-    
+    private func page<Content: View>(_ section: SettingsSection, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            WorkspaceHeading(title: section.rawValue)
+                .padding(.horizontal, 22)
+                .padding(.vertical, 16)
+            Divider()
+            content()
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .opacity(selectedSection == section ? 1 : 0)
+        .disabled(selectedSection != section)
+        .allowsHitTesting(selectedSection == section)
+        .accessibilityHidden(selectedSection != section)
+    }
+
     private var generalTab: some View {
         ScrollView {
-            VStack(spacing: 16) {
-                // Input Source Card
-                cardView(title: "Input Source", icon: "globe") {
-                    VStack(spacing: 12) {
-                        HStack {
-                            Text("전환 방식")
-                                .foregroundStyle(.secondary)
-                            Spacer()
-                            Text(triggerShortcutDescription)
-                                .font(.system(.caption, design: .monospaced))
-                        }
+            VStack(spacing: 12) {
+                InputStatusCard()
 
-                        HStack {
-                            Text("트리거 키")
-                                .foregroundStyle(.secondary)
-                            Spacer()
-                            Text("Right Command")
-                                .font(.system(.body, design: .monospaced))
-                        }
-
-                        HStack {
-                            Text("전환 횟수")
-                                .foregroundStyle(.secondary)
-                            Spacer()
-                            Text("\(appState.stateManager.switchCount)")
-                                .font(.system(.body, design: .monospaced))
-                        }
-
+                cardView(title: "입력 엔진", icon: "power") {
+                    HStack {
+                        Label(appState.isEngineRunning ? "실행 중" : "중지됨",
+                              systemImage: appState.isEngineRunning ? "checkmark.circle.fill" : "pause.circle")
+                            .foregroundStyle(appState.isEngineRunning ? Color.accentColor : .secondary)
+                        Spacer()
+                        Toggle("입력 엔진", isOn: Binding(
+                            get: { appState.isEngineRunning }, set: { _ in appState.toggleEngine() }
+                        ))
+                        .labelsHidden()
+                        .toggleStyle(.switch)
                     }
-                }
-                
-                // Core Status Card
-                cardView(title: "Core Status", icon: "cpu") {
-                    VStack(spacing: 12) {
-                        HStack {
-                            Text("Engine")
-                                .foregroundStyle(.secondary)
-                            Spacer()
-                            
-                            HStack(spacing: 8) {
-                                Circle()
-                                    .fill(appState.isEngineRunning ? .green : .gray)
-                                    .frame(width: 8, height: 8)
-                                Text(appState.isEngineRunning ? "RUNNING" : "STOPPED")
-                                    .font(.system(.body, design: .monospaced))
-                                    .foregroundStyle(appState.isEngineRunning ? .green : .secondary)
-                            }
-                            
-                            Toggle("", isOn: Binding(
-                                get: { appState.isEngineRunning },
-                                set: { _ in appState.toggleEngine() }
-                            ))
-                            .toggleStyle(.switch)
-                        }
-                        
-                        HStack {
-                            Text("Latency")
-                                .foregroundStyle(.secondary)
-                            Spacer()
-                            Text(String(format: "%.2f ms", appState.keyInterceptor.averageLatencyMs))
-                                .font(.system(.body, design: .monospaced))
-                                .foregroundStyle(.green)
-                        }
-                    }
-                }
-                
-                // Context Awareness Card
-                cardView(title: "Context Awareness", icon: "app.badge.checkmark") {
-                    VStack(spacing: 12) {
-                        HStack {
-                            Text("Current App")
-                                .foregroundStyle(.secondary)
-                            Spacer()
-                            Text(appState.contextManager.currentAppName.isEmpty ? "—" : appState.contextManager.currentAppName)
-                                .font(.system(.body, design: .monospaced))
-                                .lineLimit(1)
-                        }
-
-                        HStack {
-                            Text("Auto-Profile")
-                                .foregroundStyle(.secondary)
-                            Spacer()
-                            Text(appState.contextManager.isVirtualizationApp ? "Windows Mode" : "Mac Mode")
-                                .font(.system(.body, design: .monospaced))
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 2)
-                                .background(appState.contextManager.isVirtualizationApp ? .blue.opacity(0.2) : .gray.opacity(0.2))
-                                .clipShape(RoundedRectangle(cornerRadius: 4))
-                        }
-
-                        Text("Profiles tab에서 앱별 프로필을 관리하세요")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
+                    Divider()
+                    debugRow("기본 전환 키", value: "Right Command")
+                    debugRow("Mac 전환 단축키", value: "Control + Space")
+                    debugRow("VDI 전달 키", value: "F16")
+                    debugRow("전환 횟수", value: "\(appState.stateManager.switchCount)회")
+                    debugRow("평균 엔진 처리 시간", value: String(format: "%.2f ms", appState.keyInterceptor.averageLatencyMs))
                 }
 
-                // General Settings Card
-                cardView(title: "General Settings", icon: "gearshape") {
-                    VStack(alignment: .leading, spacing: 12) {
-                        // 시각적 키보드 레이아웃 설정
-                        ModifierLayoutView()
-                        Divider()
-                        Toggle("마우스 휠 방향 반전", isOn: $reverseMouse)
-                        Toggle("트랙패드 스크롤 방향 반전", isOn: $reverseTrackpad)
-                        Text("엔진이 켜져 있을 때 선택한 입력의 스크롤 방향을 macOS 설정과 반대로 바꿉니다.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
+                cardView(title: "키보드와 스크롤", icon: "keyboard") {
+                    debugRow("현재 앱", value: appState.contextManager.currentAppName.isEmpty ? "—" : appState.contextManager.currentAppName)
+                    Button("키보드 레이아웃 편집") { selectedSection = .layout }
+                    Divider()
+                    Toggle("마우스 휠 방향 반전", isOn: $reverseMouse)
+                    Toggle("트랙패드 스크롤 방향 반전", isOn: $reverseTrackpad)
+                    Text("엔진이 켜져 있을 때 선택한 입력의 스크롤 방향을 macOS 설정과 반대로 바꿉니다.")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
 
                 // Startup Card
-                cardView(title: "Startup", icon: "power.circle") {
+                cardView(title: "시작 및 업데이트", icon: "arrow.clockwise.circle") {
                     VStack(alignment: .leading, spacing: 12) {
                         HStack(alignment: .center, spacing: 12) {
                             VStack(alignment: .leading, spacing: 4) {
@@ -175,10 +144,11 @@ struct DashboardView: View {
 
                             Spacer()
 
-                            Toggle("", isOn: Binding(
+                            Toggle("로그인 시 자동 실행", isOn: Binding(
                                 get: { appState.launchAtLoginService.isEnabled },
                                 set: { appState.launchAtLoginService.setEnabled($0) }
                             ))
+                            .labelsHidden()
                             .toggleStyle(.switch)
                         }
 
@@ -193,8 +163,9 @@ struct DashboardView: View {
 
                             Spacer()
 
-                            Toggle("", isOn: $appState.startEngineOnAppLaunch)
-                                .toggleStyle(.switch)
+                            Toggle("앱 실행 후 엔진 자동 시작", isOn: $appState.startEngineOnAppLaunch)
+                                .labelsHidden()
+                            .toggleStyle(.switch)
                         }
 
                         HStack(alignment: .center, spacing: 12) {
@@ -208,32 +179,28 @@ struct DashboardView: View {
 
                             Spacer()
 
-                            Toggle("", isOn: Binding(
+                            Toggle("새 버전 자동 확인", isOn: Binding(
                                 get: { appState.updateService.autoCheckEnabled },
                                 set: { appState.updateService.autoCheckEnabled = $0 }
                             ))
+                            .labelsHidden()
                             .toggleStyle(.switch)
                         }
 
-                        if appState.launchAtLoginService.requiresApproval {
+                        if appState.launchAtLoginService.requiresApproval || appState.launchAtLoginService.shouldShowSettingsButton {
                             Button("로그인 항목 설정 열기") {
                                 appState.launchAtLoginService.openLoginItemsSettings()
                             }
                             .buttonStyle(.bordered)
                             .controlSize(.small)
-                        } else if appState.launchAtLoginService.shouldShowSettingsButton {
-                            Button("로그인 항목 설정 열기") {
-                                appState.launchAtLoginService.openLoginItemsSettings()
-                            }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
+
                         }
                     }
                 }
                 
                 // Permission Status
                 if !appState.hasAccessibilityPermission {
-                    cardView(title: "Permission Required", icon: "exclamationmark.triangle.fill") {
+                    cardView(title: "손쉬운 사용 권한", icon: "exclamationmark.triangle.fill") {
                         VStack(spacing: 12) {
                             Text("손쉬운 사용 권한이 필요합니다")
                                 .foregroundStyle(.orange)
@@ -294,7 +261,7 @@ struct DashboardView: View {
             // Current foreground app context
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Current App")
+                    Text("현재 앱")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     Text(appState.contextManager.currentAppName.isEmpty
@@ -313,7 +280,7 @@ struct DashboardView: View {
             // Current keyboard device context
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Current Keyboard")
+                    Text("마지막 입력 키보드")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     Text(appState.lastActiveKeyboard?.displayName ?? "-")
@@ -333,15 +300,10 @@ struct DashboardView: View {
             Divider()
 
             if appState.profileStore.profiles.isEmpty {
-                VStack(spacing: 8) {
-                    Image(systemName: "keyboard")
-                        .font(.largeTitle)
-                        .foregroundStyle(.secondary)
-                    Text("No saved profiles")
-                        .font(.headline)
-                    Text("General > Keyboard Layout > New Profile")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                ContentUnavailableView {
+                    Label("저장된 프로필이 없습니다", systemImage: "keyboard")
+                } actions: {
+                    Button("키보드 레이아웃 열기") { selectedSection = .layout }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
@@ -427,6 +389,7 @@ struct DashboardView: View {
                     Image(systemName: "trash")
                         .foregroundColor(.red)
                 }
+                .accessibilityLabel("\(profile.name) 삭제")
                 .buttonStyle(.borderless)
                 .controlSize(.small)
             }
@@ -456,6 +419,7 @@ struct DashboardView: View {
                             .foregroundColor(.secondary)
                     }
                     .buttonStyle(.borderless)
+                    .accessibilityLabel("앱 연결 해제")
                     .controlSize(.mini)
                 } else {
                     Button {
@@ -463,7 +427,7 @@ struct DashboardView: View {
                         updated.bundleId = appState.contextManager.currentBundleId
                         appState.profileStore.update(updated)
                     } label: {
-                        Label("Assign current app", systemImage: "plus.circle")
+                        Label("현재 앱 연결", systemImage: "plus.circle")
                             .font(.caption)
                     }
                     .buttonStyle(.bordered)
@@ -492,6 +456,7 @@ struct DashboardView: View {
                             .foregroundColor(.secondary)
                     }
                     .buttonStyle(.borderless)
+                    .accessibilityLabel("키보드 연결 해제")
                     .controlSize(.mini)
                 } else {
                     Button {
@@ -499,7 +464,7 @@ struct DashboardView: View {
                         // 기존 "직전 active device 자동 사용" 의 모호함 해소.
                         bindingTargetProfile = profile
                     } label: {
-                        Label("Bind keyboard…", systemImage: "keyboard.badge.ellipsis")
+                        Label("키보드 연결…", systemImage: "keyboard.badge.ellipsis")
                             .font(.caption)
                     }
                     .buttonStyle(.bordered)
@@ -514,15 +479,12 @@ struct DashboardView: View {
     
     private var debugTab: some View {
         VStack(spacing: 16) {
-            Text("디버그 정보")
-                .font(.headline)
-            
-            GroupBox("시스템 상태") {
+            cardView(title: "시스템 상태", icon: "cpu") {
                 VStack(alignment: .leading, spacing: 8) {
-                    debugRow("Accessibility 권한", value: appState.hasAccessibilityPermission ? "✅ 허용됨" : "❌ 거부됨")
-                    debugRow("Engine 상태", value: appState.isEngineRunning ? "🟢 실행 중" : "⚪ 중지됨")
+                    debugRow("손쉬운 사용", value: appState.hasAccessibilityPermission ? "허용됨" : "권한 필요")
+                    debugRow("입력 엔진", value: appState.isEngineRunning ? "실행 중" : "중지됨")
                     debugRow("총 이벤트 수", value: "\(appState.keyInterceptor.totalEventCount)")
-                    debugRow("평균 지연 시간", value: String(format: "%.3f ms", appState.keyInterceptor.averageLatencyMs))
+                    debugRow("평균 엔진 처리 시간", value: String(format: "%.3f ms", appState.keyInterceptor.averageLatencyMs))
                     debugRow("현재 앱", value: appState.contextManager.currentBundleId)
                     debugRow("활성 키보드", value: appState.lastActiveKeyboard?.displayName ?? "-")
                     debugRow("연결된 키보드", value: "\(appState.keyboardDeviceManager.connectedKeyboards.count)개")
@@ -530,7 +492,7 @@ struct DashboardView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
 
-            GroupBox("연결된 키보드 디바이스") {
+            cardView(title: "연결된 키보드", icon: "keyboard") {
                 if appState.keyboardDeviceManager.connectedKeyboards.isEmpty {
                     Text("감지된 키보드 없음")
                         .foregroundStyle(.secondary)
@@ -548,7 +510,7 @@ struct DashboardView: View {
                                     .font(.system(.caption2, design: .monospaced))
                                     .foregroundStyle(.secondary)
                                 if appState.lastActiveKeyboard == device {
-                                    Text("Active")
+                                    Text("마지막 입력")
                                         .font(.caption2)
                                         .padding(.horizontal, 4)
                                         .padding(.vertical, 1)
@@ -591,18 +553,15 @@ struct DashboardView: View {
         @ViewBuilder content: () -> Content
     ) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Label(title, systemImage: icon)
-                    .font(.headline)
-
+            HStack(spacing: 9) {
+                WorkspaceIcon(symbol: icon, tint: .accentColor, size: 26)
+                Text(title).font(.headline).accessibilityAddTraits(.isHeader)
                 Spacer()
             }
-            
             content()
         }
-        .padding(16)
-        .background(Color(nsColor: .controlBackgroundColor))
-        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .padding(15)
+        .workspacePanel()
     }
 }
 

@@ -14,7 +14,7 @@ struct SetupIssue: Identifiable {
     enum Kind { case accessibility, inputMonitoring, capsLockSwitch, inputSourceShortcut }
     enum Severity { case critical, warning }
 
-    let id = UUID()
+    var id: Kind { kind }
     let kind: Kind
     let title: String
     let detail: String
@@ -97,43 +97,42 @@ struct SetupCheckView: View {
     @EnvironmentObject var appState: AppState
     @Environment(\.dismiss) private var dismiss
     @State private var issues: [SetupIssue] = []
+    @State private var hasChecked = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            header
-
-            if issues.isEmpty {
-                allClear
-            } else {
-                VStack(spacing: 10) {
-                    ForEach(issues) { issueRow($0) }
+        VStack(spacing: 0) {
+            HStack(spacing: 14) {
+                WorkspaceIcon(symbol: "checklist", tint: .teal, size: 42)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("설정 점검").font(.title2.bold()).accessibilityAddTraits(.isHeader)
+                    Text("키보드 권한과 입력 소스 단축키를 확인합니다.")
+                        .font(.subheadline).foregroundStyle(.secondary)
                 }
+                Spacer()
             }
-
-            Spacer(minLength: 0)
-            footer
+            .padding(22)
+            Divider()
+            ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
+                    if !hasChecked {
+                        ProgressView("점검 중")
+                    } else if issues.isEmpty {
+                        allClear
+                    } else {
+                        Text("확인할 항목 \(issues.count)개").font(.headline)
+                        ForEach(issues) { issueRow($0) }
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(20)
+            }
+            Divider()
+            footer.padding(14).background(.bar)
         }
-        .padding(20)
-        .frame(minWidth: 480, minHeight: 380)
+        .frame(minWidth: 520, minHeight: 390)
         .onAppear { refresh() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             refresh()
-        }
-    }
-
-    private var header: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 8) {
-                Image(systemName: issues.isEmpty ? "checkmark.seal.fill" : "exclamationmark.triangle.fill")
-                    .foregroundStyle(issues.isEmpty ? .green : .orange)
-                Text("설정 점검")
-                    .font(.title2).bold()
-            }
-            Text(issues.isEmpty
-                 ? "필요한 권한과 macOS 설정이 모두 준비됐습니다."
-                 : "WinMac Key가 제대로 동작하려면 아래 항목을 정리해 주세요.")
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
         }
     }
 
@@ -161,14 +160,21 @@ struct SetupCheckView: View {
     }
 
     private var allClear: some View {
-        VStack(spacing: 8) {
-            Image(systemName: "checkmark.circle.fill").font(.system(size: 44)).foregroundStyle(.green)
-            Text("모두 정상입니다").font(.headline)
-            Text("이제 프로필을 만들어 키보드 배치를 설정할 수 있어요.")
-                .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
+        HStack(alignment: .top, spacing: 14) {
+            Image(systemName: "checkmark.circle.fill")
+                .font(.title).foregroundStyle(.green).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 5) {
+                Text("점검을 마쳤습니다").font(.headline)
+                Text(appState.profileStore.profiles.isEmpty
+                     ? "한영 전환부터 시작하거나 키보드에 맞는 프로필을 직접 만드세요."
+                     : "등록한 프로필과 키보드 설정은 설정 창에서 확인할 수 있습니다.")
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 0)
         }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 20)
+        .padding(16)
+        .background(.green.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
     }
 
     private var footer: some View {
@@ -179,7 +185,7 @@ struct SetupCheckView: View {
                 .buttonStyle(.bordered)
                 .help("권한을 바꾼 뒤 적용이 안 되면 누르세요. macOS '종료하고 다시 열기'가 메뉴바 앱을 재실행 못 하는 문제를 우회합니다.")
             Spacer()
-            if issues.isEmpty {
+            if hasChecked && issues.isEmpty {
                 if appState.profileStore.profiles.isEmpty {
                     // 엔진은 프로필 ≥1 이어야 켜진다. 두 가지 시작 경로 제공.
                     SettingsLink {
@@ -207,6 +213,7 @@ struct SetupCheckView: View {
     private func refresh() {
         appState.checkPermissions()
         issues = SetupCheckService.detectIssues(using: appState.permissionService)
+        hasChecked = true
         // 입력 모니터링이 부여됐으면 그때 키보드 감지 시작 (init 에서 미리 안 열어 프롬프트 순서 보호)
         appState.beginKeyboardMonitoringIfPermitted()
     }
@@ -237,36 +244,40 @@ struct FirstRunView: View {
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 10) {
-                    Image(systemName: "command.square.fill").font(.largeTitle).foregroundStyle(.green)
-                    Text("WinMac Key에 오신 걸 환영합니다").font(.title2).bold()
+        VStack(spacing: 0) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    HStack(spacing: 14) {
+                        WorkspaceIcon(symbol: "command", tint: .teal, size: 46)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("WinMac Key 시작하기").font(.title.bold())
+                                .accessibilityAddTraits(.isHeader)
+                            Text("오른쪽 Command로 한글과 영어를 오가세요.")
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    VStack(alignment: .leading, spacing: 12) {
+                        introRow("keyboard", "내장 키보드와 외장 키보드에 각각 맞는 프로필 적용")
+                        introRow("display.2", "Horizon에서는 F16을 원격 Windows에 전달")
+                        introRow("checklist", "설정 점검에서 손쉬운 사용과 입력 모니터링 권한 확인")
+                    }
+                    .padding(14)
+                    .background(.teal.opacity(0.07), in: RoundedRectangle(cornerRadius: 12))
+
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text("이용 안내").font(.headline)
+                        Text("WinMac Key는 MIT 라이선스로 제공됩니다. ‘동의하고 시작’을 누르면 라이선스와 이용 안내에 동의하게 됩니다.")
+                            .font(.callout).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        if let url = URL(string: "https://github.com/lee-minki/mac-windows-like-key/blob/main/LICENSE") {
+                            Link("MIT 라이선스 읽기", destination: url)
+                        }
+                    }
                 }
-                Text("Windows 키보드 습관을 Mac에서 그대로 — Right Command로 한/영 전환, VDI·터미널 자동 대응.")
-                    .font(.subheadline).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                .padding(24)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-
-            VStack(alignment: .leading, spacing: 8) {
-                introRow("command", "Right Command로 한/영 전환 (modifier 오염 없는 F16 HID 방식)")
-                introRow("display", "Windows VDI(Omnissa Horizon)·터미널·Mac 원격을 자동 감지해 전환 방식을 바꿈")
-                introRow("keyboard", "키보드별 프로필 동시 적용")
-            }
-            .padding(12)
-            .background(Color(nsColor: .controlBackgroundColor))
-            .clipShape(RoundedRectangle(cornerRadius: 10))
-
-            VStack(alignment: .leading, spacing: 4) {
-                Text("라이선스").font(.headline)
-                Text("WinMac Key는 MIT 라이선스로 제공됩니다. 계속하면 라이선스 및 이용 안내에 동의하는 것으로 간주됩니다.")
-                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                if let url = URL(string: "https://github.com/lee-minki/mac-windows-like-key/blob/main/LICENSE") {
-                    Link("MIT License 전문 보기", destination: url).font(.caption)
-                }
-            }
-
-            Spacer(minLength: 0)
-
+            Divider()
             HStack {
                 Button("나중에") { dismiss() }
                     .buttonStyle(.bordered)
@@ -283,15 +294,15 @@ struct FirstRunView: View {
                 }
                 .buttonStyle(.borderedProminent)
             }
+            .padding(14).background(.bar)
         }
-        .padding(20)
-        .frame(minWidth: 480, minHeight: 420)
+        .frame(minWidth: 500, minHeight: 380)
     }
 
     private func introRow(_ icon: String, _ text: String) -> some View {
         HStack(alignment: .top, spacing: 10) {
-            Image(systemName: icon).foregroundStyle(.green).frame(width: 20)
-            Text(text).font(.caption).fixedSize(horizontal: false, vertical: true)
+            Image(systemName: icon).foregroundStyle(.teal).frame(width: 20).accessibilityHidden(true)
+            Text(text).font(.callout).fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
         }
     }

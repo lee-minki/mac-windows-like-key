@@ -70,7 +70,7 @@ struct ModifierLayoutView: View {
             }
         }
         .padding(16)
-        .frame(minWidth: 560, minHeight: 460)  // v1.8.0 — 윈도우 너비 확보 (잘림 방지)
+        .frame(maxWidth: .infinity, alignment: .topLeading)
     }
 
     // MARK: - Step 0 · 프로필 목록
@@ -78,7 +78,7 @@ struct ModifierLayoutView: View {
     private var profileListView: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text("키보드 프로필").font(.title3).bold()
+                Text("키보드 프로필").font(.headline).accessibilityAddTraits(.isHeader)
                 Spacer()
                 Button { startNewProfile() } label: {
                     Label("새 프로필 만들기", systemImage: "plus")
@@ -145,6 +145,7 @@ struct ModifierLayoutView: View {
                 Image(systemName: "trash").foregroundStyle(.red)
             }
             .buttonStyle(.borderless)
+            .accessibilityLabel("\(profile.name) 삭제")
         }
         .padding(10)
         .background(Color(nsColor: .controlBackgroundColor))

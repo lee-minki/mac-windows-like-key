@@ -41,9 +41,7 @@ struct FirstSeenKeyboardPromptView: View {
 
     private var header: some View {
         HStack(spacing: 10) {
-            Image(systemName: "keyboard.badge.eye")
-                .font(.system(size: 22))
-                .foregroundStyle(.blue)
+            WorkspaceIcon(symbol: "keyboard", tint: .accentColor, size: 39)
             VStack(alignment: .leading, spacing: 2) {
                 Text("새 키보드가 감지되었습니다")
                     .font(.headline)

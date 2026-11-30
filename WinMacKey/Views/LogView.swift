@@ -26,13 +26,26 @@ struct LogView: View {
     
     var body: some View {
         VStack(spacing: 0) {
-            // Toolbar
+            HStack(spacing: 11) {
+                WorkspaceIcon(symbol: "list.bullet.rectangle", tint: .accentColor, size: 36)
+                WorkspaceHeading(title: "로그 뷰어")
+                Spacer()
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 13)
             toolbar
             
             Divider()
             
             // Log entries
             logList
+                .overlay {
+                    if filteredEntries.isEmpty {
+                        ContentUnavailableView(logService.entries.isEmpty ? "기록된 로그가 없습니다" : "일치하는 로그가 없습니다",
+                                               systemImage: "list.bullet.rectangle")
+                        .allowsHitTesting(false)
+                    }
+                }
             
             Divider()
             
@@ -52,15 +65,16 @@ struct LogView: View {
     private var toolbar: some View {
         HStack(spacing: 10) {
             // Level filter
-            Picker("", selection: $selectedLevel) {
+            Picker("로그 수준", selection: $selectedLevel) {
                 Text("전체").tag(nil as LogService.LogEntry.Level?)
-                Text("ℹ️ Info").tag(LogService.LogEntry.Level.info as LogService.LogEntry.Level?)
-                Text("⚠️ Warn").tag(LogService.LogEntry.Level.warning as LogService.LogEntry.Level?)
-                Text("❌ Error").tag(LogService.LogEntry.Level.error as LogService.LogEntry.Level?)
-                Text("🔍 Debug").tag(LogService.LogEntry.Level.debug as LogService.LogEntry.Level?)
+                Text("정보").tag(LogService.LogEntry.Level.info as LogService.LogEntry.Level?)
+                Text("경고").tag(LogService.LogEntry.Level.warning as LogService.LogEntry.Level?)
+                Text("오류").tag(LogService.LogEntry.Level.error as LogService.LogEntry.Level?)
+                Text("디버그").tag(LogService.LogEntry.Level.debug as LogService.LogEntry.Level?)
             }
+            .labelsHidden()
             .pickerStyle(.segmented)
-            .frame(width: 320)
+            .frame(width: 264)
             
             Spacer()
             

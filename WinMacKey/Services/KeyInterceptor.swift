@@ -401,7 +401,12 @@ class KeyInterceptor: ObservableObject {
     private var bufferedReplayStartedAt: UInt64 = 0
 
     /// 트리거 키 릴리즈 후 버퍼링된 키 이벤트 (VDI 릴레이 쿨다운 / 입력소스 commit 윈도우 동안 보관)
-    private var bufferedKeyEvents: [CGEvent] = []
+    private var bufferedKeyEvents: ArraySlice<CGEvent> = []
+    // Keep accepting physical events at the tail while a paced local replay
+    // delivers from the head. The window timestamp identifies scheduled work.
+    private var localReplayEventCount: Int?
+    private var checkAfterNavigation = false
+    private var replayedDowns: [Int64: CGEvent] = [:]
     private var bufferedFlushWorkItem: DispatchWorkItem?
 
     private static let inputSourceCommitMinimumHoldNanos: UInt64 = 20_000_000  // 20ms
@@ -1092,6 +1097,14 @@ class KeyInterceptor: ObservableObject {
             (keyCode == interceptor.triggerKeyCode || interceptor.bufferedReplayWindow != .none || !interceptor.delayedKeys.isEmpty) &&
             Self.secureInputEnabled {
             interceptor.cancelForSecureInput()
+            if type == .keyUp, let owner = interceptor.delayedKeys.removeValue(forKey: keyCode) {
+                if let release = owner.release { interceptor.postToOrigin(release, owner.focus) }
+                return nil
+            }
+            if type == .keyDown, event.getIntegerValueField(.keyboardEventAutorepeat) == 0,
+               let owner = interceptor.delayedKeys.removeValue(forKey: keyCode), let release = owner.release {
+                interceptor.postToOrigin(release, owner.focus)
+            }
             return Unmanaged.passUnretained(event)
         }
         interceptor.diagnosticObservation.record(
@@ -1188,20 +1201,20 @@ class KeyInterceptor: ObservableObject {
             finalEvent.flags.subtract([.maskControl, CGEventFlags(rawValue: 0x00000001)])
         }
         let newDown = finalEvent.type == .keyDown && finalEvent.getIntegerValueField(.keyboardEventAutorepeat) == 0
-        if waitingForVerifiedReplayField && newDown {
-            let flags = finalEvent.flags
-            let opensAnotherField = flags.contains(.maskCommand) &&
-                [kVK_ANSI_L, kVK_ANSI_F, kVK_ANSI_Grave, kVK_ANSI_W, kVK_ANSI_T,
-                 kVK_ANSI_N, kVK_ANSI_Q].contains(Int(mappedKeyCode))
-            let changesSource = mappedKeyCode == kVK_Space && flags.contains(.maskControl)
-            if mappedKeyCode == kVK_Tab || opensAnotherField || changesSource {
-                abandonLocalField()
-            }
-        }
-        if localReplayFocus != nil, newDown, mappedKeyCode == kVK_ANSI_Grave,
-           finalEvent.flags.intersection([.maskCommand, .maskControl, .maskAlternate]) == .maskCommand {
-            // macOS changes windows on this down. Holding the command until
-            // replay would misattribute every subsequent key to the old window.
+        let flags = finalEvent.flags
+        let windowCommand = mappedKeyCode == kVK_ANSI_Grave &&
+            flags.intersection([.maskCommand, .maskControl, .maskAlternate]) == .maskCommand
+        let changesInputContext = newDown && localReplayFocus != nil && (
+            mappedKeyCode == kVK_Tab ||
+            (flags.contains(.maskCommand) && [kVK_ANSI_L, kVK_ANSI_F, kVK_ANSI_Grave, kVK_ANSI_W,
+                                              kVK_ANSI_T, kVK_ANSI_N, kVK_ANSI_Q].contains(Int(mappedKeyCode))) ||
+            (mappedKeyCode == kVK_Space && !flags.intersection([.maskControl, .maskCommand]).isEmpty)
+        )
+        if waitingForVerifiedReplayField && changesInputContext { abandonLocalField() }
+        if localReplayFocus != nil, newDown, windowCommand || (localReplayEventCount != nil && changesInputContext) {
+            // Finish verified old-field input before passing a physical window,
+            // field or input-source shortcut through. Replaying that shortcut
+            // later would bind new keystrokes to the field it is about to leave.
             onLocalSwitchBufferTimeout?()
             if let focus = localReplayFocus, focus.matches() == true,
                !bufferedKeyEvents.contains(where: { $0.getIntegerValueField(.keyboardEventKeycode) == triggerKeyCode }) {
@@ -1383,139 +1396,169 @@ class KeyInterceptor: ObservableObject {
 
     private func flushBufferedKeyEvents(reason: String, verifiedFocus: Bool? = nil) {
         assert(Thread.isMainThread, "flushBufferedKeyEvents must run on main thread (buffered replay contract)")
-        bufferedFlushWorkItem?.cancel()
-        bufferedFlushWorkItem = nil
+        let finishImmediately = reason == "window-command" || reason == "superseded"
         if bufferedReplayWindow != .vdiRelayCooldown && Self.secureInputEnabled {
             cancelForSecureInput()
             return
         }
+        if let focus = localReplayFocus, !focus.isForegroundOwner || verifiedFocus == false {
+            cancelPendingBufferedReplay(dropBufferedEvents: true)
+            return
+        }
+        // A second input-source notification must not run ahead of the next
+        // scheduled edge. A completed AX worker resumes this same queue below.
+        if localReplayEventCount != nil && verifiedFocus == nil && !finishImmediately { return }
+        bufferedFlushWorkItem?.cancel()
+        bufferedFlushWorkItem = nil
         if reason == "local-switch-timeout", localReplayFocus != nil, verifiedFocus == nil {
-            // An overloaded main run loop may run this wall-clock deadline
-            // before StateManager resumes its own timer. Balance the chord first.
             logger.warning("Local switch input buffer reached its watchdog deadline")
             onLocalSwitchBufferTimeout?()
         }
 
-        var fieldMatches = verifiedFocus
-        if let focus = localReplayFocus, !bufferedKeyEvents.isEmpty, fieldMatches == nil {
-            if pendingFocusRead && focus.application.isActive { return }
-            let start = DispatchTime.now().uptimeNanoseconds
-            if let client = focus.replayVerificationClient {
-                let check = focus.replayFieldCheck(timeout: 0.008)
-                fieldMatches = check.match
-                if fieldMatches != true {
-                    logger.info("\(client, privacy: .public) buffered field at first replay: result=\(check.rawValue, privacy: .public)")
-                }
-            } else {
-                fieldMatches = focus.matches()
-            }
-            if fieldMatches == nil {
-                awaitReplayField(focus, reason: reason, started: start)
+        if let focus = localReplayFocus, !bufferedKeyEvents.isEmpty {
+            if pendingFocusRead && verifiedFocus == nil {
+                if finishImmediately { cancelPendingBufferedReplay(dropBufferedEvents: true) }
                 return
             }
-        }
-        pendingFocusRead = false
-        initialFocusRead = nil
-        let activeWindow = bufferedReplayWindow
-        let originalWindowStart = bufferedReplayStartedAt
-        let focus = localReplayFocus
-        localReplayFocus = nil
-        preparedAppStoreSearch = nil
-        guard activeWindow != .none else { return }
-        bufferedReplayWindow = .none
-        bufferedReplayStartedAt = 0
-
-        guard !bufferedKeyEvents.isEmpty else { return }
-        let events = bufferedKeyEvents
-        bufferedKeyEvents.removeAll()
-
-        if let focus, fieldMatches == false {
-            releaseOnlyPreviouslyDeliveredKeys(events[...], in: focus)
+            if verifiedFocus == nil {
+                let start = DispatchTime.now().uptimeNanoseconds
+                let firstMatch: Bool?
+                if let client = focus.replayVerificationClient {
+                    let check = focus.replayFieldCheck(timeout: 0.008)
+                    firstMatch = check.match
+                    if firstMatch != true {
+                        logger.info("\(client, privacy: .public) buffered field at first replay: result=\(check.rawValue, privacy: .public)")
+                    }
+                } else {
+                    firstMatch = focus.matches()
+                }
+                guard let firstMatch else {
+                    if finishImmediately { cancelPendingBufferedReplay(dropBufferedEvents: true) }
+                    else { awaitReplayField(focus, reason: reason, started: start) }
+                    return
+                }
+                guard firstMatch else {
+                    cancelPendingBufferedReplay(dropBufferedEvents: true)
+                    return
+                }
+            }
+            pendingFocusRead = false
+            initialFocusRead = nil
+            if localReplayEventCount == nil { localReplayEventCount = 0 }
+            deliverLocalBufferedEvents(to: focus, reason: reason, recheckFirst: verifiedFocus != nil,
+                                       finishImmediately: finishImmediately)
             return
         }
-        var afterNavigation = false
+
+        // Terminal, remote Mac and VDI retain their original replay pacing.
+        let window = bufferedReplayWindow
+        let events = bufferedKeyEvents
+        cancelPendingBufferedReplay()
         for (i, event) in events.enumerated() {
-            if activeWindow != .vdiRelayCooldown && Self.secureInputEnabled {
-                if let focus { releaseOnlyPreviouslyDeliveredKeys(events[i...], in: focus) }
-                cancelForSecureInput()
+            if window != .vdiRelayCooldown && Self.secureInputEnabled { cancelForSecureInput(); return }
+            postBufferedEvent(event, window: window)
+            if i + 1 < events.count { usleep(5_000) }
+        }
+        if !events.isEmpty {
+            logger.info("Replayed \(events.count) buffered key events (\(window.rawValue), \(reason))")
+        }
+    }
+
+    private func deliverLocalBufferedEvents(to focus: LocalReplayFocus, reason: String,
+                                           recheckFirst: Bool, finishImmediately: Bool) {
+        var recheck = recheckFirst
+        while let event = bufferedKeyEvents.first {
+            guard !Self.secureInputEnabled else { cancelForSecureInput(); return }
+            guard focus.isForegroundOwner, !focus.requiresClickFocus || focus.sameClickEpoch else {
+                cancelPendingBufferedReplay(dropBufferedEvents: true)
                 return
             }
-            if let focus {
-                let code = Int(event.getIntegerValueField(.keyboardEventKeycode))
-                let boundary = event.type == .keyDown && code == triggerKeyCode
-                guard focus.isForegroundOwner, !focus.requiresClickFocus || focus.sameClickEpoch else {
-                    releaseOnlyPreviouslyDeliveredKeys(events[i...], in: focus)
+            // Never carry a positive background AX reply across the main queue
+            // boundary without checking the original field immediately before a down.
+            if checkAfterNavigation || (event.type == .keyDown && recheck) {
+                guard let same = focus.matches(timeout: 0.004, requireIdentifiedField: true) else {
+                    if finishImmediately { cancelPendingBufferedReplay(dropBufferedEvents: true) }
+                    else { awaitReplayField(focus, reason: reason, started: DispatchTime.now().uptimeNanoseconds) }
                     return
                 }
-                // The app may move focus to another editor between replayed keys, without
-                // a click or activation. Revalidate every new text/shortcut down.
-                // A worker's positive result also crosses a queue boundary.
-                // Recheck on the main thread before the first withheld down.
-                if afterNavigation || (event.type == .keyDown && (i > 0 || verifiedFocus == true)) {
-                    let same = focus.matches(timeout: 0.004, requireIdentifiedField: true)
-                    if same == nil {
-                        localReplayFocus = focus
-                        bufferedReplayWindow = activeWindow
-                        bufferedReplayStartedAt = originalWindowStart
-                        bufferedKeyEvents = Array(events[i...])
-                        awaitReplayField(focus, reason: reason, started: DispatchTime.now().uptimeNanoseconds)
-                        return
-                    }
-                    guard same == true else {
-                        releaseOnlyPreviouslyDeliveredKeys(events[i...], in: focus)
-                        return
-                    }
-                }
-                guard !Self.secureInputEnabled else {
-                    releaseOnlyPreviouslyDeliveredKeys(events[i...], in: focus)
-                    cancelForSecureInput()
-                    return
-                }
-                replayFieldDeadline = nil
-                if boundary {
-                    onInputSourceToggle?()
-                    let following = events.dropFirst(i + 1)
-                    if bufferedReplayWindow == .inputSourceCommit {
-                        // These events already belonged to the first field before
-                        // the second F16 began. Never assign them to a new owner.
-                        if let rebound = localReplayFocus, rebound.resolved, !focus.ownsSameField(as: rebound) {
-                            onLocalSwitchBufferTimeout?()
-                            cancelPendingBufferedReplay(dropBufferedEvents: true)
-                            releaseOnlyPreviouslyDeliveredKeys(following, in: focus)
-                            return
-                        }
-                        localReplayFocus = focus
-                        initialFocusRead = nil
-                        bufferedKeyEvents.append(contentsOf: following)
-                    } else {
-                        releaseOnlyPreviouslyDeliveredKeys(following, in: focus)
-                    }
-                    return
-                }
-                if event.type == .keyDown {
-                    afterNavigation = !event.flags.intersection([.maskCommand, .maskControl, .maskAlternate]).isEmpty ||
-                        [kVK_Tab, kVK_Return, kVK_ANSI_KeypadEnter, kVK_Escape].contains(code)
-                }
+                guard same else { cancelPendingBufferedReplay(dropBufferedEvents: true); return }
             }
-            bufferedPhysicalKeyCodes.removeValue(forKey: ObjectIdentifier(event))
-            event.setIntegerValueField(.eventSourceUserData, value: Self.syntheticEventMarker)
-            #if WINMACKEY_LOCAL_GUI_REPLAY_TEST
-            Probe.record(event, via: "replay")
-            #else
-            event.post(tap: .cgSessionEventTap)
-            #endif
-            if activeWindow == .inputSourceCommit {
-                noteTypingDelivery(event, mappedKeyCode: event.getIntegerValueField(.keyboardEventKeycode))
+            guard !Self.secureInputEnabled else { cancelForSecureInput(); return }
+            guard focus.isForegroundOwner else { cancelPendingBufferedReplay(dropBufferedEvents: true); return }
+            replayFieldDeadline = nil
+            bufferedKeyEvents.removeFirst()
+            // A continuously replenished slice would otherwise retain the
+            // already delivered CGEvents behind its advancing start index.
+            if bufferedKeyEvents.startIndex >= 128 && bufferedKeyEvents.startIndex >= bufferedKeyEvents.count {
+                bufferedKeyEvents = Array(bufferedKeyEvents)[...]
             }
-            // v1.6.2: 0.5ms → 5ms (P13 fix · Microsoft Word for Mac 등 느린 IME 가 burst replay 의
-            // 일부 키를 drop 하던 증상 — "한 글자씩 씹힘" — 해소. 5ms 면 5키 replay 가 20ms 로 인지 불가.
-            // 더 늦추면 인지 가능 영역 진입.)
-            if i < events.count - 1 {
-                usleep(5_000)  // 5ms
+            let code = Int(event.getIntegerValueField(.keyboardEventKeycode))
+            if event.type == .keyDown && code == triggerKeyCode {
+                let following = bufferedKeyEvents
+                let held = replayedDowns
+                cancelPendingBufferedReplay()
+                onInputSourceToggle?()
+                if bufferedReplayWindow == .inputSourceCommit,
+                   localReplayFocus.map({ !$0.resolved || focus.ownsSameField(as: $0) }) ?? true {
+                    localReplayFocus = focus
+                    initialFocusRead = nil
+                    bufferedKeyEvents.append(contentsOf: following)
+                    replayedDowns = held
+                } else {
+                    onLocalSwitchBufferTimeout?()
+                    cancelPendingBufferedReplay(dropBufferedEvents: true)
+                    replayedDowns = held
+                    releaseOnlyPreviouslyDeliveredKeys(following, in: focus)
+                }
+                return
             }
-        }
+            if event.type == .keyDown {
+                checkAfterNavigation = !event.flags.intersection([.maskCommand, .maskControl, .maskAlternate]).isEmpty ||
+                    [kVK_Tab, kVK_Return, kVK_ANSI_KeypadEnter, kVK_Escape].contains(code)
+            }
+            if let physical = bufferedPhysicalKeyCodes.removeValue(forKey: ObjectIdentifier(event)) {
+                if event.type == .keyDown { replayedDowns[physical] = event }
+                else if event.type == .keyUp { replayedDowns.removeValue(forKey: physical) }
+            }
+            localReplayEventCount? += 1
+            postBufferedEvent(event, window: .inputSourceCommit)
+            if bufferedKeyEvents.isEmpty {
+                let count = localReplayEventCount ?? 0
+                logger.info("Replayed \(count) buffered key events (inputSourceCommit, \(reason))")
+                cancelPendingBufferedReplay()
+                return
+            }
 
-        logger.info("Replayed \(events.count) buffered key events (\(activeWindow.rawValue), \(reason))")
+            // Retain the established minimum spacing for IMEs. During ordinary
+            // replay the event tap can accept the next physical key in order.
+            if !finishImmediately {
+                let window = bufferedReplayStartedAt
+                let next = DispatchWorkItem { [weak self] in
+                    guard let self, self.localReplayEventCount != nil, self.bufferedReplayStartedAt == window else { return }
+                    self.deliverLocalBufferedEvents(to: focus, reason: reason, recheckFirst: true,
+                                                   finishImmediately: false)
+                }
+                bufferedFlushWorkItem = next
+                DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(5), execute: next)
+                return
+            }
+            // A window-navigation command must follow the old field's pending
+            // keys before macOS processes it and changes windows.
+            usleep(5_000)
+            recheck = true
+        }
+    }
+
+    private func postBufferedEvent(_ event: CGEvent, window: BufferedReplayWindow) {
+        event.setIntegerValueField(.eventSourceUserData, value: Self.syntheticEventMarker)
+        #if WINMACKEY_LOCAL_GUI_REPLAY_TEST
+        Probe.record(event, via: "replay")
+        #else
+        event.post(tap: .cgSessionEventTap)
+        #endif
+        if window == .inputSourceCommit {
+            noteTypingDelivery(event, mappedKeyCode: event.getIntegerValueField(.keyboardEventKeycode))
+        }
     }
 
     private func awaitReplayField(_ focus: LocalReplayFocus, reason: String, started: UInt64) {
@@ -1602,9 +1645,21 @@ class KeyInterceptor: ObservableObject {
             if event.type == .keyDown && event.getIntegerValueField(.keyboardEventAutorepeat) == 0 {
                 withheld.insert(physical)
             } else if event.type == .keyUp, withheld.remove(physical) == nil {
+                replayedDowns.removeValue(forKey: physical)
                 postToOrigin(event, focus)
             }
         }
+        // A physical release can still be on its way when focus changes between
+        // paced edges. Balance an already posted down at its original PID now.
+        for (physical, down) in replayedDowns {
+            if let up = down.copy() {
+                up.type = .keyUp
+                up.setIntegerValueField(.keyboardEventAutorepeat, value: 0)
+                postToOrigin(up, focus)
+            }
+            delayedKeys[physical] = DelayedKey(focus: focus, release: nil)
+        }
+        replayedDowns.removeAll()
         for physical in withheld {
             delayedKeys[physical] = DelayedKey(focus: focus, release: nil)
         }
@@ -1625,9 +1680,10 @@ class KeyInterceptor: ObservableObject {
         preparedAppStoreSearch = nil
         bufferedReplayWindow = .none
         bufferedReplayStartedAt = 0
-        if dropBufferedEvents {
-            bufferedKeyEvents.removeAll()
-        }
+        localReplayEventCount = nil
+        checkAfterNavigation = false
+        replayedDowns.removeAll()
+        bufferedKeyEvents = []
     }
     
     // MARK: - Synthetic Event Injection (reserved for future use)

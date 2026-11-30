@@ -44,7 +44,8 @@
 - **🛡️ VDI Ghost Key Prevention**: F16 HID remap으로 modifier flag 오염 원천 차단 (Win+P, Alt+key 등 방지)
 - **📝 IME Commit Guard**: 입력소스 변경 확인 + 최소 홀드로 첫 글자 영어 입력과 전환 누락 완화
 - **마우스 휠·트랙패드 스크롤 방향**: 대시보드에서 각각 반전할 수 있습니다. 기본값은 일반 휠만 반전합니다. [스크롤 설정](docs/SETUP_GUIDE.md#마우스와-트랙패드의-스크롤-방향)
-- **📊 Event Viewer**: 실시간 키 입력 모니터링과 지연 시간 확인
+- **메뉴 막대와 도움말**에서 현재 입력 소스, 엔진 상태와 처리 시간을 확인할 수 있습니다. 설정은 일반·키보드 레이아웃·프로필·디버그에서 찾고, 도움말은 검색어로 필요한 항목을 찾을 수 있습니다.
+- **📊 Event Viewer**: 실시간 키 이벤트와 엔진 처리 시간 확인
 - **🧩 Keyboard Profiles**: 현재 입력을 실키로 감지하고 `Mac 로컬` / `VDI` 목표 배치를 따로 저장
 - **🔁 Login Startup**: 재부팅 후 자동 실행과 앱 실행 시 엔진 자동 시작 옵션 제공
 - **📍 Menu Bar Utility**: 상태 확인, 로그, Doctor, 업데이트 창에 빠르게 접근
@@ -123,7 +124,7 @@ WINMACKEY_ALLOW_NONSTANDARD_INSTANCE=1 build/DerivedData/Build/Products/Debug/Wi
 
 - `Caps Lock 키로 ABC 입력 소스 전환`은 로컬 macOS에서 순수 Caps Lock을 쓰려면 꺼두는 것을 권장합니다
 - Windows VDI를 사용한다면 클라이언트에서 `F16 → Right Alt` 매핑을 추가하세요
-- 재부팅 후 바로 쓰려면 `설정 → General → Startup`에서 `로그인 시 자동 실행`과 `앱 실행 후 엔진 자동 시작`을 함께 켜세요
+- 재부팅 후 바로 쓰려면 `설정 → 일반 → 시작 및 업데이트`에서 `로그인 시 자동 실행`과 `앱 실행 후 엔진 자동 시작`을 함께 켜세요
 - Ghostty, Terminal.app, iTerm2, Codex desktop 같은 터미널류 앱은 F16을 로컬에서 숨기고 입력소스를 직접 전환한 뒤, 첫 일반 문자만 짧게 보류·재생합니다. Command/Control/Option 조합과 Return/Tab/Escape는 즉시 통과합니다. `[57379u` raw sequence, `Cmd+N` shortcut 누출, 전환 직후 첫 글자의 로마자 입력이 보이면 terminal regression으로 기록해 확인하세요.
 - 새 릴리스 확인은 기본으로 켜져 있으며, 설치는 사용자 확인 후 `/Applications/WinMacKey.app`을 제자리 교체합니다. GitHub의 Draft/Pre-release는 자동 업데이트 대상이 아닙니다.
 
@@ -186,7 +187,7 @@ Horizon 등 VDI 클라이언트가 이를 윈도우의 `Right Alt`로 변환하�
 
 ### 성능
 
-- 평균 지연 시간: **< 0.5ms**
+- 메뉴 막대의 **엔진 처리**는 키 이벤트 콜백을 처리한 평균 시간입니다. 입력 소스가 바뀌고 앱에 완성된 글자가 나타날 때까지의 시간은 입력칸과 macOS의 상태에 따라 달라집니다.
 - CPU 사용량: **< 0.5%**
 - 메모리 사용량: **< 20MB**
 

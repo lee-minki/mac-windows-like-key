@@ -37,9 +37,7 @@ struct KeyboardBindingCaptureView: View {
         VStack(spacing: 16) {
             // 헤더
             VStack(spacing: 4) {
-                Image(systemName: "keyboard.badge.ellipsis")
-                    .font(.largeTitle)
-                    .foregroundStyle(.blue)
+                WorkspaceIcon(symbol: "keyboard", tint: .accentColor, size: 44)
                 Text("키보드 바인딩")
                     .font(.headline)
                 Text("'\(profileName)' 프로필에 사용할 키보드를 등록합니다.")

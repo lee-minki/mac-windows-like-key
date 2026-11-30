@@ -294,6 +294,76 @@ enum Probe {
         }
     }
 
+    @MainActor private static func testInputArrivingDuringReplay() {
+        let fixture = Fixture("A", "com.google.Chrome")
+        let backlog = [kVK_ANSI_R, kVK_ANSI_K, kVK_Space, kVK_ANSI_J, kVK_ANSI_D]
+        var eventsAtNextMainTurn: Int?
+        afterDelivery = { _, type, via in
+            guard via == "replay", type == .keyDown else { return }
+            afterDelivery = nil
+            DispatchQueue.main.async {
+                eventsAtNextMainTurn = out.count
+                tap(fixture.app, kVK_F16)
+                tap(fixture.app, kVK_ANSI_P)
+            }
+        }
+
+        tap(fixture.app, kVK_F16)
+        for code in backlog { tap(fixture.app, code) }
+        waitUntil { out.count == (backlog.count + 1) * 2 }
+        let expected = (backlog + [kVK_ANSI_P]).flatMap { [$0, $0] }
+        precondition(out.map(\.code) == expected)
+        precondition(out.map(\.down) == expected.indices.map { $0.isMultiple(of: 2) })
+        precondition(out.dropLast(2).allSatisfy { $0.language == "K" })
+        precondition(out.suffix(2).allSatisfy { $0.language == "A" } && !fixture.inputs.controlHeld)
+        precondition((eventsAtNextMainTurn ?? expected.count) < backlog.count * 2,
+                     "the main queue must service new input before the previous burst completes")
+    }
+
+    @MainActor private static func testPhysicalShortcutsDuringReplay() {
+        for (shortcut, flags) in [(kVK_Tab, CGEventFlags.maskCommand), (kVK_ANSI_L, .maskCommand),
+                                  (kVK_Space, .maskControl)] {
+            let fixture = Fixture("A", "com.google.Chrome")
+            let backlog = [kVK_ANSI_R, kVK_ANSI_K, kVK_ANSI_R, kVK_ANSI_K]
+            let modifier = shortcut == kVK_Space ? kVK_Control : kVK_Command
+            var injected = false
+            afterDelivery = { code, type, via in
+                if code == shortcut && type == .keyDown {
+                    if shortcut == kVK_Space { language = "A" }
+                    else { field = "new input target" }
+                }
+                guard !injected, code == backlog.first, type == .keyDown, via == "replay" else { return }
+                injected = true
+                DispatchQueue.main.async {
+                    @MainActor func holdModifier(_ down: Bool) {
+                        let edge = CGEvent(keyboardEventSource: isolated, virtualKey: CGKeyCode(modifier), keyDown: down)!
+                        edge.type = .flagsChanged
+                        edge.flags = down ? flags : []
+                        fixture.app.feed(edge)
+                    }
+                    holdModifier(true)
+                    for down in [true, false] {
+                        let edge = CGEvent(keyboardEventSource: isolated, virtualKey: CGKeyCode(shortcut), keyDown: down)!
+                        edge.flags = flags
+                        fixture.app.feed(edge)
+                    }
+                    holdModifier(false)
+                    tap(fixture.app, kVK_ANSI_J)
+                }
+            }
+            tap(fixture.app, kVK_F16)
+            for code in backlog { tap(fixture.app, code) }
+            waitUntil { injected && fixture.app.activeBufferedReplayWindowForTesting == "none" &&
+                out.contains { $0.code == kVK_ANSI_J && !$0.down } }
+            let expected = backlog.flatMap { [$0, $0] } + [modifier, shortcut, shortcut, modifier, kVK_ANSI_J, kVK_ANSI_J]
+            precondition(out.map(\.code) == expected)
+            precondition(out.filter { $0.code == modifier }.allSatisfy { $0.type == .flagsChanged })
+            precondition(out.suffix(5).allSatisfy { $0.via == "pass" } && !fixture.inputs.controlHeld,
+                         "a focus/source shortcut and subsequent typing must stay on the native input path")
+            precondition(out.suffix(2).allSatisfy { $0.language == (shortcut == kVK_Space ? "A" : "K") })
+        }
+    }
+
     @MainActor static func main() {
         // This fixture exercises real 2–165ms run-loop deadlines. A background
         // command can otherwise get tens of milliseconds of timer coalescing.
@@ -301,6 +371,8 @@ enum Probe {
                                                              reason: "Testing keyboard replay deadlines")
         defer { ProcessInfo.processInfo.endActivity(activity) }
         HIDRemapper.skipExternalHidutilCallsForTesting = true
+        testInputArrivingDuringReplay()
+        testPhysicalShortcutsDuringReplay()
         for bundle in ["com.google.Chrome", "com.apple.AppStore"] {
             for start in ["A", "K"] {
                 let next = start == "A" ? "K" : "A"

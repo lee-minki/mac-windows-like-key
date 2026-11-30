@@ -10,7 +10,7 @@ struct UpdateView: View {
     private var updateService: UpdateService { appState.updateService }
     
     var body: some View {
-        VStack(spacing: 20) {
+        VStack(spacing: 15) {
             // 헤더
             header
             
@@ -50,7 +50,7 @@ struct UpdateView: View {
             }
         }
         .padding(24)
-        .frame(width: 420, height: 420)
+        .frame(width: 450, height: 470)
         .task {
             await updateService.checkForUpdates()
         }
@@ -79,18 +79,8 @@ struct UpdateView: View {
     
     private var header: some View {
         HStack {
-            Image(systemName: "arrow.triangle.2.circlepath")
-                .font(.system(size: 40))
-                .foregroundStyle(.blue)
-            
-            VStack(alignment: .leading, spacing: 4) {
-                Text("소프트웨어 업데이트")
-                    .font(.title2.bold())
-                
-                Text("WinMac Key")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-            }
+            WorkspaceIcon(symbol: "arrow.triangle.2.circlepath", tint: .accentColor, size: 43)
+            WorkspaceHeading(title: "소프트웨어 업데이트", subtitle: "WinMac Key")
             
             Spacer()
         }
@@ -134,8 +124,7 @@ struct UpdateView: View {
                 .foregroundStyle(.blue)
         }
         .padding()
-        .background(Color(nsColor: .controlBackgroundColor))
-        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .workspacePanel()
     }
     
     private var updateAvailableView: some View {
@@ -146,7 +135,7 @@ struct UpdateView: View {
                     .font(.title2)
                 
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(updateService.latestVersion == updateService.currentVersion ? "정식 버전으로 교체 가능" : "새 버전 사용 가능!")
+                    Text(updateService.latestVersion == updateService.currentVersion ? "정식 버전으로 교체 가능" : "새 버전을 설치할 수 있습니다")
                         .font(.headline)
                         .foregroundStyle(.green)
                     
@@ -185,7 +174,7 @@ struct UpdateView: View {
                 Text("최신 버전입니다")
                     .font(.headline)
                 
-                Text("WinMac Key가 최신 버전으로 업데이트되어 있습니다.")
+                Text("설치된 버전 v\(updateService.currentVersion)")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -193,8 +182,7 @@ struct UpdateView: View {
             Spacer()
         }
         .padding()
-        .background(Color(nsColor: .controlBackgroundColor))
-        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .workspacePanel()
     }
     
     private func errorView(_ error: UpdateError) -> some View {

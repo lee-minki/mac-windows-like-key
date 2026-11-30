@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ---
 
+## [1.8.10] — 2026-11-30
+
+- 로컬 한영 전환 뒤 밀린 키를 전달하는 동안에도 다음 키와 창 이동을 처리할 수 있도록 입력 대기열을 개선했습니다. [이슈 #6](https://github.com/lee-minki/mac-windows-like-key/issues/6)
+- 보류한 키를 보내는 도중 ⌘Tab·⌘L로 입력 위치를 옮기거나 Control+Space로 전환할 때, 해당 단축키를 macOS에 전달합니다. [이슈 #13](https://github.com/lee-minki/mac-windows-like-key/issues/13)
+- 메뉴 막대에서 입력 소스와 엔진 상태를 바로 확인할 수 있습니다. 설정에 사이드바를 추가하고, 앱 도움말에는 주제 검색을, HTML 설명서에는 모바일 목차를 추가했습니다. [이슈 #15](https://github.com/lee-minki/mac-windows-like-key/issues/15)
+
+---
+
 ## [1.8.9] — 2026-11-30
 
 ### Fixed
