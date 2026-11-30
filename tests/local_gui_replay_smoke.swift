@@ -202,6 +202,19 @@ enum Probe {
             precondition(out.allSatisfy { $0.via == "replay" } && f.completed == 2 && !f.inputs.controlHeld)
         }
 
+        let redirected = Fixture("A", "com.google.Chrome")
+        redirected.beforeReplay = {
+            unavailableIdentifiedReads = 1
+            redirectAfterWorkerRead = true
+        }
+        tap(redirected.app, kVK_F16)
+        tap(redirected.app, kVK_ANSI_R)
+        tap(redirected.app, kVK_ANSI_K)
+        waitUntil { field == "different field" && redirected.app.activeBufferedReplayWindowForTesting == "none" }
+        precondition(out.isEmpty, "a field change after the worker reply must cancel even the first buffered down")
+        tap(redirected.app, kVK_ANSI_J)
+        precondition(out.map(\.via) == ["pass", "pass"] && !redirected.inputs.controlHeld)
+
         for flags: CGEventFlags in [[], .maskShift, .maskCommand] {
             let f = Fixture("A", "com.google.Chrome")
             f.beforeReplay = { busyReplayReads(for: 150) }

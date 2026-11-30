@@ -1381,7 +1381,7 @@ class KeyInterceptor: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + timeout, execute: workItem)
     }
 
-    private func flushBufferedKeyEvents(reason: String, verifiedFocus: Bool? = nil, fieldVerifiedAt: UInt64? = nil) {
+    private func flushBufferedKeyEvents(reason: String, verifiedFocus: Bool? = nil) {
         assert(Thread.isMainThread, "flushBufferedKeyEvents must run on main thread (buffered replay contract)")
         bufferedFlushWorkItem?.cancel()
         bufferedFlushWorkItem = nil
@@ -1449,12 +1449,9 @@ class KeyInterceptor: ObservableObject {
                 }
                 // The app may move focus to another editor between replayed keys, without
                 // a click or activation. Revalidate every new text/shortcut down.
-                // Chrome can become unresponsive again between two back-to-back AX
-                // reads. Reuse an immediately preceding positive read for the first
-                // queued event only. Subsequent keys get their own field check.
-                let freshChromeField = i == 0 && focus.application.bundleIdentifier == "com.google.Chrome" && focus.sameClickEpoch &&
-                    fieldVerifiedAt.map { DispatchTime.now().uptimeNanoseconds - $0 <= 2_000_000 } == true
-                if afterNavigation || (event.type == .keyDown && (i > 0 || verifiedFocus == true) && !freshChromeField) {
+                // A worker's positive result also crosses a queue boundary.
+                // Recheck on the main thread before the first withheld down.
+                if afterNavigation || (event.type == .keyDown && (i > 0 || verifiedFocus == true)) {
                     let same = focus.matches(timeout: 0.004, requireIdentifiedField: true)
                     if same == nil {
                         localReplayFocus = focus
@@ -1554,8 +1551,7 @@ class KeyInterceptor: ObservableObject {
                 Thread.sleep(forTimeInterval: client != nil ? 0.020 : 0.006)
             }
             let lastResult = result
-            let checkedAt = DispatchTime.now().uptimeNanoseconds
-            let verified = match == true && checkedAt < deadline
+            let verified = match == true && DispatchTime.now().uptimeNanoseconds < deadline
             DispatchQueue.main.async {
                 guard let self, self.bufferedReplayStartedAt == window, self.localReplayFocus != nil else { return }
                 self.pendingFocusRead = false
@@ -1566,7 +1562,7 @@ class KeyInterceptor: ObservableObject {
                 } else if anchored {
                     self.logger.info("App Store replay focus after an unavailable read: verified=\(same) delayMs=\((DispatchTime.now().uptimeNanoseconds - started) / 1_000_000)")
                 }
-                self.flushBufferedKeyEvents(reason: reason, verifiedFocus: same, fieldVerifiedAt: same ? checkedAt : nil)
+                self.flushBufferedKeyEvents(reason: reason, verifiedFocus: same)
             }
         }
     }
