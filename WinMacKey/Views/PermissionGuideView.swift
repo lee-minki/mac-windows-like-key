@@ -11,7 +11,7 @@ import AppKit
 // 직접 끄지 못하는 시스템 설정(Caps Lock·단축키)은 감지 후 안내 + 설정 열기 버튼만 제공한다.
 
 struct SetupIssue: Identifiable {
-    enum Kind { case accessibility, inputMonitoring, capsLockSwitch, inputSourceShortcut }
+    enum Kind { case accessibility, inputMonitoring, capsLockSwitch, inputSourceShortcut, nativeInputSourceShortcut }
     enum Severity { case critical, warning }
 
     var id: Kind { kind }
@@ -58,11 +58,21 @@ enum SetupCheckService {
             ))
         }
 
+        if UserDefaults.standard.bool(forKey: "nativeLocalInputSourceKey") && !NativeInputSourceShortcut.isConfigured {
+            issues.append(SetupIssue(
+                kind: .nativeInputSourceShortcut,
+                title: "Mac 시스템 전환키(F17) 등록 필요",
+                detail: NativeInputSourceShortcut.setup,
+                actionTitle: "키보드 설정 열기",
+                severity: .warning
+            ))
+        }
+
         if isSymbolicHotKeyExplicitlyDisabled(60) {
             issues.append(SetupIssue(
                 kind: .inputSourceShortcut,
                 title: "‘이전 입력 소스 선택’ 단축키 꺼짐",
-                detail: "WinMac Key는 Right Command 한/영 전환을 ⌃Space(‘이전 입력 소스 선택’) 단축키로 합성합니다. 시스템 설정 → 키보드 → 키보드 단축키 → 입력 소스에서 이 항목을 켜 주세요.",
+                detail: "기본 전환 방식과 Mac 화면 공유에는 ⌃Space(‘이전 입력 소스 선택’)가 필요합니다. 시스템 설정 → 키보드 → 키보드 단축키 → 입력 소스에서 이 항목을 켜 주세요.",
                 actionTitle: "키보드 설정 열기",
                 severity: .warning
             ))
@@ -224,7 +234,7 @@ struct SetupCheckView: View {
             appState.permissionService.requestAccessibilityPermission(openSettings: true)
         case .inputMonitoring:
             appState.permissionService.requestInputMonitoringPermission()
-        case .capsLockSwitch, .inputSourceShortcut:
+        case .capsLockSwitch, .inputSourceShortcut, .nativeInputSourceShortcut:
             openKeyboardSettings()
         }
     }

@@ -1,4 +1,5 @@
 import SwiftUI
+import Carbon.HIToolbox
 
 struct MenuBarView: View {
     @EnvironmentObject var appState: AppState
@@ -39,6 +40,23 @@ struct MenuBarView: View {
             .padding(.vertical, 12)
 
             InputStatusCard().padding(.horizontal, 11)
+
+            if appState.isEngineRunning && !appState.isVdiMode && appState.inputRouteWarning == nil {
+                TimelineView(.periodic(from: .now, by: 1)) { _ in
+                    if appState.keyInterceptor.inputSourceHIDKeyCode == Int64(kVK_F16) && IsSecureEventInputEnabled() {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Label("보안 입력 중 · 한영 키 일시 중지", systemImage: "lock.fill")
+                                .font(.callout.weight(.semibold))
+                                .foregroundStyle(.orange)
+                            Text("지금 전환하려면 macOS 메뉴 막대의 입력 메뉴에서 언어를 선택하세요.")
+                                .font(.caption)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .padding(.horizontal, 15)
+                        .padding(.top, 10)
+                    }
+                }
+            }
 
             if !appState.duplicateInstallations.isEmpty {
                 duplicateInstallSection
@@ -120,7 +138,11 @@ struct MenuBarView: View {
                     .font(.caption).foregroundStyle(.secondary)
             } else if appState.isEngineRunning {
                 HStack {
-                    Text("전환 \(appState.stateManager.switchCount)회")
+                    if appState.inputRouteWarning == nil && appState.keyInterceptor.inputSourceHIDKeyCode == Int64(kVK_F17) {
+                        Text("macOS 시스템 전환키 · F17")
+                    } else {
+                        Text("앱 처리 전환 \(appState.stateManager.switchCount)회")
+                    }
                     Spacer()
                     Text(String(format: "엔진 처리 %.2f ms", appState.keyInterceptor.averageLatencyMs))
                         .help("최근 키 이벤트 최대 100개의 평균 엔진 처리 시간")

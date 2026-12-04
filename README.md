@@ -37,7 +37,7 @@
 
 ## ✨ Features
 
-- **⌨️ Right Command 전환**: `hidutil` HID remap으로 Right Command를 F16으로 변환, modifier flag 오염 원천 차단
+- 오른쪽 Command로 한영을 전환합니다. 보안 입력을 자주 사용하는 Mac은 오른쪽 Command를 시스템 입력 소스 단축키 F17에 연결할 수 있습니다. [설정 및 복원 방법](docs/SETUP_GUIDE.md#native-local-ime)
 - **🖥️ Native VDI Support**: VDI에서는 F16을 전달합니다. 로컬 Chrome·App Store·Apple Music의 ABC·두벌식 전환은 macOS의 Control+Space 단축키를 사용합니다. [로컬 설정](docs/SETUP_GUIDE.md#chrome-app-store-apple-music에서-한영-전환)
 - **🔌 Simultaneous Per-Device Profiles**: 내장·외장 키보드 프로필을 VID:PID별로 동시에 적용해 번갈아 입력해도 첫 키부터 정확
 - **🔄 컨텍스트 전환 시 키 복원 (v1.8.7)**: 프로필에서 재배치하는 키는 다른 컨텍스트의 `Ctrl → Ctrl` 목표도 적용해 이전 매핑이 남지 않도록 합니다. 양쪽 모두 그대로인 키와 `한/영 전환만` 프로필은 기존 매핑을 유지합니다. [이슈 #7](https://github.com/lee-minki/mac-windows-like-key/issues/7)

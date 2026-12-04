@@ -145,9 +145,10 @@ enum Probe {
         afterDelivery?(Int(event.getIntegerValueField(.keyboardEventKeycode)), event.type, via)
     }
 
-    static func press(_ app: KeyInterceptor, _ code: Int, down: Bool) {
+    static func press(_ app: KeyInterceptor, _ code: Int, down: Bool, autorepeat: Bool = false) {
         let event = CGEvent(keyboardEventSource: isolated, virtualKey: CGKeyCode(code), keyDown: down)!
         event.flags = []
+        event.setIntegerValueField(.keyboardEventAutorepeat, value: autorepeat ? 1 : 0)
         app.feed(event)
     }
 
@@ -447,7 +448,8 @@ enum Probe {
             precondition(out.map(\.code) == (koreanKeys + [kVK_ANSI_A]).flatMap { [$0, $0] })
             precondition(out.dropLast(2).allSatisfy { $0.language == "K" } && out.suffix(2).allSatisfy { $0.language == "A" },
                          "a 23ms Korean-to-ABC return must preserve the language on both sides of the queued Store switch")
-            precondition(f.inputs.exactKoreanWrites == 1 && f.inputs.toggles == 2 && f.completed == 2 && !f.inputs.controlHeld)
+            precondition(f.inputs.exactKoreanWrites == 1 && f.inputs.toggles == 2 && f.completed == 2 && !f.inputs.controlHeld,
+                         "Store rollback: Korean writes=\(f.inputs.exactKoreanWrites), toggles=\(f.inputs.toggles), confirmed=\(f.completed), Control held=\(f.inputs.controlHeld)")
         }
     }
 
@@ -610,8 +612,9 @@ enum Probe {
         for unavailable in [1, 2, 1_000] {
             let f = Fixture("A", "com.apple.AppStore")
             field = "search"
-            f.beforeSearchRecovery = { reserveWindow in
-                if !reserveWindow { unavailableIdentifiedReads = unavailable }
+            f.beforeSearchRecovery = { [inputs = f.inputs] reserveWindow in
+                // Model a busy field after the unanswered chord, once the initial search focus is bound.
+                if !reserveWindow && inputs.toggles > 0 { unavailableIdentifiedReads = unavailable }
             }
             f.inputs.ignoreChord = true
             let recovers = unavailable < 1_000
@@ -962,7 +965,30 @@ enum Probe {
         waitUntil { out.count == 4 }
         precondition(out.map(\.code) == [kVK_ANSI_J, kVK_ANSI_J, kVK_ANSI_R, kVK_ANSI_R])
         precondition(out.map(\.down) == [true, false, true, false] && fallback.inputs.legacy == 0 && fallback.inputs.toggles == 2 && fallback.completed == 2)
-        print("local_gui_replay_smoke: PASS (queued F16, focus change, burst and fallback)")
+        let terminal = KeyInterceptor()
+        terminal.isTerminalAppFocused = true
+        terminal.cachedBundleId = "com.openai.codex"
+        out = []
+        press(terminal, kVK_Space, down: true)
+        terminal.beginTerminalInputSourceSettleWindow()
+        tap(terminal, kVK_ANSI_J)
+        press(terminal, kVK_Space, down: true, autorepeat: true)
+        press(terminal, kVK_Space, down: false)
+        terminal.cancelTerminalInputSourceSettleWindow()
+        precondition(out.map(\.code) == [kVK_Space, kVK_Space, kVK_Space] &&
+                     out.map(\.down) == [true, true, false] && out.allSatisfy { $0.via == "pass" },
+                     "a passed Space down must keep its repeat and release when the terminal buffer is cancelled")
+
+        out = []
+        terminal.beginTerminalInputSourceSettleWindow()
+        press(terminal, kVK_Space, down: true)
+        press(terminal, kVK_Space, down: true, autorepeat: true)
+        press(terminal, kVK_Space, down: false)
+        precondition(out.isEmpty, "a newly buffered key's repeat and release must wait for the down")
+        waitUntil { out.count == 3 }
+        precondition(out.map(\.code) == [kVK_Space, kVK_Space, kVK_Space] &&
+                     out.map(\.down) == [true, true, false] && out.allSatisfy { $0.via != "pass" })
+        print("local_gui_replay_smoke: PASS (queued F16, focus change, burst, fallback and paired terminal key edges)")
     }
 }
 
@@ -1054,6 +1080,7 @@ private final class Fixture {
             self?.beforeSearchRecovery?(reserveWindow)
             return self?.app.prepareLocalSourceRecovery(searchIn: bundle, reserveVerificationWindow: reserveWindow, before: cutoff)
         }
+        state.firstStoreSearchLeadIn = { [weak self] in self?.app.firstStoreSearchLeadIn() ?? 0 }
         state.hasQueuedStoreReturn = { [weak self] in self?.app.hasQueuedStoreReturn == true }
         state.reserveStoreReturnWindow = { [weak self] in self?.app.reserveStoreReturnWindow(until: $0) == true }
         state.verifyBusyAppStoreSearch = { [weak self] cutoff, queuedReturn, ready in

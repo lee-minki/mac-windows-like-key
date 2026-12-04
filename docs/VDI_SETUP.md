@@ -15,6 +15,8 @@ WinMac Key는 VDI (가상 데스크톱) 환경에서도 Windows와 동일한 감
 
 ---
 
+로컬 Mac에서 시스템 한영 전환키(F17)를 사용하는 경우에도 Horizon은 F16을 Right Alt로 전달합니다. [로컬 F17 설정 및 복원](SETUP_GUIDE.md#native-local-ime)
+
 ## ⚙️ 동작 원리 (하이브리드 전환)
 
 WinMac Key는 VDI 앱이 켜져 있는지 자동으로 감지하여 가장 안전한 방식으로 단축키를 중계합니다.

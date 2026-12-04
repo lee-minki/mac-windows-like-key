@@ -1,4 +1,26 @@
 import Foundation
+import Carbon.HIToolbox
+import CoreGraphics
+
+/// macOS Keyboard Shortcuts > Input Sources > Select next source in Input menu.
+enum NativeInputSourceShortcut {
+    static var isConfigured: Bool {
+        let shortcuts = UserDefaults.standard.persistentDomain(forName: "com.apple.symbolichotkeys")?["AppleSymbolicHotKeys"] as? [String: Any]
+        return isConfigured(shortcuts?["61"] as? [String: Any])
+    }
+
+    static func isConfigured(_ entry: [String: Any]?) -> Bool {
+        guard entry?["enabled"] as? Bool == true,
+              let value = entry?["value"] as? [String: Any],
+              let parameters = value["parameters"] as? [Int],
+              parameters.count == 3 else { return false }
+        // macOS may store the function-key flag for a bare F17 shortcut.
+        let modifiers = parameters[2]
+        return parameters[1] == kVK_F17 && (modifiers == 0 || modifiers == Int(CGEventFlags.maskSecondaryFn.rawValue))
+    }
+
+    static let setup = "엔진을 켠 뒤 시스템 설정 → 키보드 → 키보드 단축키 → 입력 소스에서 ‘입력 메뉴에서 다음 소스 선택’의 기존 설정을 기록한 뒤 항목을 켜세요. 단축키를 더블 클릭하고 실제 오른쪽 Command만 눌러 F17을 등록하세요. ‘이전 입력 소스 선택’의 Control+Space는 그대로 두세요."
+}
 
 /// Read-only diagnostic policy; no permission requests, key contents, or input mutations.
 enum InputDiagnostics {
@@ -53,13 +75,15 @@ enum InputDiagnostics {
         guard snapshot.isEnabled else {
             return Finding(severity: .warning, detail: "이벤트 탭은 유효하지만 현재 비활성 상태입니다. 자동 복구 후 다시 진단하고, 계속되면 엔진을 다시 시작하세요.")
         }
-        return Finding(severity: .ok, detail: "이벤트 탭이 유효하고 활성 상태입니다. 실제 입력 수신과 F16 감지는 아래 항목에서 별도로 확인합니다.")
+        return Finding(severity: .ok, detail: "이벤트 탭이 유효하고 활성 상태입니다. 전환 경로별 관찰 결과는 아래 항목에서 확인하세요.")
     }
 
-    static func secureInput(enabled: Bool) -> Finding {
-        Finding(severity: enabled ? .information : .ok, detail: enabled
-            ? "Secure Input이 활성화되어 일부 이벤트 관찰이 제한될 수 있습니다. 암호 입력을 마친 뒤 일반 입력창에서 다시 확인하세요. 활성 상태만으로 무반응 원인을 확정할 수 없습니다."
-            : "현재 Secure Input은 비활성 상태입니다.")
+    static func secureInput(enabled: Bool, localSwitchActive: Bool) -> Finding {
+        guard enabled else { return Finding(severity: .ok, detail: "현재 보안 입력이 꺼져 있습니다.") }
+        guard localSwitchActive else {
+            return Finding(severity: .information, detail: "현재 Mac에서 보안 입력이 켜져 있습니다.")
+        }
+        return Finding(severity: .warning, detail: "보안 입력 중에는 WinMac Key가 Mac 한영 키를 처리하지 않습니다. 지금 전환하려면 macOS 메뉴 막대의 입력 메뉴에서 언어를 선택하세요. 암호 입력을 끝낸 앱이 뒤에서도 보안 입력을 유지할 수 있습니다. 계속되면 그 앱의 작업을 저장하고 정상 종료한 뒤 다시 진단하세요.")
     }
 
     /// TIS selection is an observation, not an acknowledgement from the focused text client.

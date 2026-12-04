@@ -78,7 +78,12 @@ class KeyInterceptor: ObservableObject {
     /// false이면 flagsChanged를 즉시 패스스루하여 Caps Lock 등 시스템 동작 간섭을 방지합니다.
     private(set) var needsFlagsChangedProcessing: Bool = false
 
-    private var triggerKeyPressed = false
+    private var triggerDownPassesThrough: Bool?
+    private enum F17Route {
+        case system
+        case mapped(Int64?)
+    }
+    private var heldF17Route: F17Route?
 
     // MARK: - Buffered Replay State (Main-Thread-Only Contract · v1.7.0)
     //
@@ -415,6 +420,7 @@ class KeyInterceptor: ObservableObject {
 
     /// 트리거 키 릴리즈 후 버퍼링된 키 이벤트 (VDI 릴레이 쿨다운 / 입력소스 commit 윈도우 동안 보관)
     private var bufferedKeyEvents: ArraySlice<CGEvent> = []
+    private var terminalBufferedDowns: Set<Int64> = []
     // Keep accepting physical events at the tail while a paced local replay
     // delivers from the head. The window timestamp identifies scheduled work.
     private var localReplayEventCount: Int?
@@ -450,6 +456,20 @@ class KeyInterceptor: ObservableObject {
     // 한영 전환 트리거 키 (HID remap 후 CGEventTap에 도달하는 키: F16)
     // VDI에서는 F16이 패스스루되어 Horizon이 Right Alt로 직접 변환
     var triggerKeyCode: Int64 = Int64(kVK_F16)
+
+    /// Allow registration in System Settings before macOS has a shortcut to read back.
+    static func shouldEnableNativeLocalKey(requested: Bool, frontmostBundleId: String?, shortcutConfigured: Bool) -> Bool {
+        guard requested, let bundle = frontmostBundleId, !bundle.isEmpty else { return false }
+        return shortcutConfigured || bundle == "com.apple.systempreferences"
+    }
+
+    var nativeLocalInputSourceKey = false
+    private var usesNativeLocalInputSourceKey: Bool {
+        nativeLocalInputSourceKey && !isVdiAppFocused && !isRemoteMacAppFocused
+    }
+    var inputSourceHIDKeyCode: Int64 {
+        usesNativeLocalInputSourceKey ? Int64(kVK_F17) : triggerKeyCode
+    }
 
     // VDI 앱 포커스 여부 (ContextManager가 자동 갱신)
     var isVdiAppFocused: Bool = false
@@ -735,6 +755,8 @@ class KeyInterceptor: ObservableObject {
         eventTap = nil
         runLoopSource = nil
         isRunning = false
+        triggerDownPassesThrough = nil
+        heldF17Route = nil
         cancelPendingBufferedReplay(dropBufferedEvents: true)
         for owner in delayedKeys.values {
             if let release = owner.release { postToOrigin(release, owner.focus) }
@@ -759,14 +781,20 @@ class KeyInterceptor: ObservableObject {
     }
 
     func cancelForSecureInput() {
-        triggerKeyPressed = false
+        triggerDownPassesThrough = nil
+        heldF17Route = nil
         onLocalSwitchBufferTimeout?()
+        cancelPendingBufferedReplay(dropBufferedEvents: true)
+    }
+
+    func finishBufferedReplayForRouteChange() {
+        guard bufferedReplayWindow != .none else { return }
         cancelPendingBufferedReplay(dropBufferedEvents: true)
     }
 
     func beginInputSourceCommitWindow() {
         assert(Thread.isMainThread, "beginInputSourceCommitWindow must run on main thread (buffered replay contract)")
-        guard !isVdiAppFocused else { return }
+        guard !isVdiAppFocused, !usesNativeLocalInputSourceKey else { return }
         // P10 fix (v1.6.1): 터미널은 toggleDirectly() 가 직접 TIS 토글하므로 commit window 불필요.
         // 220ms 동안 ESC/Backspace/paste 가 buffer 됐다가 replay 되면 SSH escape sequence 와 충돌해 화면 깨짐.
         // (참고: 정상 분기는 WinMacKeyApp.onInputSourceToggle 에서 isTerminalMode 일 때 handleTerminalTrigger 로 보내지만,
@@ -784,7 +812,7 @@ class KeyInterceptor: ObservableObject {
 
     func beginTerminalInputSourceSettleWindow() {
         assert(Thread.isMainThread, "beginTerminalInputSourceSettleWindow must run on main thread (buffered replay contract)")
-        guard isTerminalAppFocused, !isVdiAppFocused else { return }
+        guard isTerminalAppFocused, !isVdiAppFocused, !usesNativeLocalInputSourceKey else { return }
         startBufferedReplayWindow(
             .terminalInputSourceSettle,
             timeout: terminalInputSourceSettleTimeout,
@@ -1180,20 +1208,38 @@ class KeyInterceptor: ObservableObject {
             }
             return Unmanaged.passUnretained(event)
         }
-        interceptor.diagnosticObservation.record(
+        return interceptor.handleKeyboardEvent(type: type, event: event, startTime: startTime)
+    }
+
+    func handleKeyboardEvent(type: CGEventType, event: CGEvent, startTime: DispatchTime = .now()) -> Unmanaged<CGEvent>? {
+        let keyCode = event.getIntegerValueField(.keyboardEventKeycode)
+        var destination = keyMappings[keyCode]
+        if keyCode == Int64(kVK_F17), type == .keyDown || type == .keyUp {
+            let current: F17Route = usesNativeLocalInputSourceKey ? .system : .mapped(destination)
+            if type == .keyDown, event.getIntegerValueField(.keyboardEventAutorepeat) == 0 {
+                heldF17Route = current
+            }
+            let route = heldF17Route ?? current
+            if type == .keyUp { heldF17Route = nil }
+            switch route {
+            case .system: return Unmanaged.passUnretained(event)
+            case .mapped(let originalDestination): destination = originalDestination
+            }
+        }
+        diagnosticObservation.record(
             isKeyboardEvent: type == .keyDown || type == .keyUp || type == .flagsChanged,
             isOwnSyntheticEvent: false, // The synthetic marker guard above already excluded our events.
-            isTriggerPress: keyCode == interceptor.triggerKeyCode && type == .keyDown,
+            isTriggerPress: !usesNativeLocalInputSourceKey && keyCode == triggerKeyCode && type == .keyDown,
             isRepeat: event.getIntegerValueField(.keyboardEventAutorepeat) != 0,
             uptime: startTime.uptimeNanoseconds
         )
 
         // 트리거 키(F16)는 매핑/버퍼링과 무관한 별도 경로
-        if keyCode == interceptor.triggerKeyCode && (type == .keyDown || type == .keyUp) {
-            return interceptor.handleTriggerKey(event: event, type: type, startTime: startTime, keyCode: keyCode)
+        if keyCode == triggerKeyCode && (type == .keyDown || type == .keyUp) {
+            return handleTriggerKey(event: event, type: type, startTime: startTime, keyCode: keyCode)
         }
 
-        return interceptor.handleMappedKey(event: event, type: type, startTime: startTime, keyCode: keyCode)
+        return handleMappedKey(event: event, type: type, startTime: startTime, keyCode: keyCode, destination: destination)
     }
 
     // MARK: - Event Handling Pipeline (split from handleEvent)
@@ -1211,35 +1257,25 @@ class KeyInterceptor: ObservableObject {
         startTime: DispatchTime,
         keyCode: Int64
     ) -> Unmanaged<CGEvent>? {
-        if type == .keyDown {
-            let isRepeat = event.getIntegerValueField(.keyboardEventAutorepeat) != 0
-            if !isRepeat && !triggerKeyPressed {
-                triggerKeyPressed = true
+        let passThrough = usesNativeLocalInputSourceKey || isVdiAppFocused
+        if type == .keyDown, event.getIntegerValueField(.keyboardEventAutorepeat) == 0 {
+            // Secure Input can hide a release. A fresh down starts a new press.
+            triggerDownPassesThrough = passThrough
+            if !usesNativeLocalInputSourceKey {
                 logger.info("⚡️ Trigger key (F16) detected (VDI=\(self.isVdiAppFocused), Remote=\(self.isRemoteMacAppFocused))")
                 checkIncomingField(trigger: true, newDown: true)
                 if localReplayFocus != nil {
-                    // A second tap belongs after every character already in
-                    // this buffer. Keep its boundary internal; never post F16.
+                    // Keep a second tap behind keys from the first toggle.
                     bufferedKeyEvents.append(event)
                 } else {
                     onInputSourceToggle?()
                 }
             }
-        } else {
-            // keyUp
-            triggerKeyPressed = false
         }
-
+        let forward = triggerDownPassesThrough ?? passThrough
+        if type == .keyUp { triggerDownPassesThrough = nil }
         logEvent(event, startTime: startTime, originalKey: keyCode, mappedKey: keyCode)
-
-        if isVdiAppFocused {
-            // VDI: F16 패스스루
-            return Unmanaged.passUnretained(event)
-        } else {
-            // 로컬 Mac / Mac 원격 / 그 외: F16 suppress
-            // (Mac 원격 — Screen Sharing 이 character 단위로 forward 하므로 로컬 토글이면 충분)
-            return nil
-        }
+        return forward ? Unmanaged.passUnretained(event) : nil
     }
 
     /// 일반 키 매핑 + 버퍼링 + 검증 콜백 디스패치.
@@ -1247,12 +1283,13 @@ class KeyInterceptor: ObservableObject {
         event: CGEvent,
         type: CGEventType,
         startTime: DispatchTime,
-        keyCode: Int64
+        keyCode: Int64,
+        destination: Int64?
     ) -> Unmanaged<CGEvent>? {
         var mappedKeyCode = keyCode
         var finalEvent = event
 
-        if let newKeyCode = keyMappings[keyCode] {
+        if let newKeyCode = destination {
             let (translated, newMapped) = translateMapping(
                 event: event,
                 type: type,
@@ -1333,7 +1370,18 @@ class KeyInterceptor: ObservableObject {
                 }
             }
         }
-        if shouldBufferMappedEvent(finalEvent, mappedKeyCode: mappedKeyCode) {
+        let settlingTerminal = bufferedReplayWindow == .terminalInputSourceSettle
+        let terminalTypingEvent = settlingTerminal && isTerminalAppFocused &&
+            isTerminalSettleBufferEligible(finalEvent, mappedKeyCode: mappedKeyCode)
+        let alreadyDeliveredTerminalKey = terminalTypingEvent && !newDown && !terminalBufferedDowns.contains(keyCode)
+        if !alreadyDeliveredTerminalKey && shouldBufferMappedEvent(finalEvent, mappedKeyCode: mappedKeyCode) {
+            if terminalTypingEvent {
+                if newDown {
+                    terminalBufferedDowns.insert(keyCode)
+                } else if finalEvent.type == .keyUp {
+                    terminalBufferedDowns.remove(keyCode)
+                }
+            }
             if localReplayFocus != nil, finalEvent.type == .keyDown || finalEvent.type == .keyUp {
                 bufferedPhysicalKeyCodes[ObjectIdentifier(finalEvent)] = keyCode
             }
@@ -1341,7 +1389,9 @@ class KeyInterceptor: ObservableObject {
             return nil
         }
 
-        if bufferedReplayWindow == .terminalInputSourceSettle {
+        // A key pressed before this window is already held by the app. Let its
+        // repeats and release reach the app even if the window is cancelled.
+        if settlingTerminal && !alreadyDeliveredTerminalKey {
             flushBufferedKeyEvents(reason: "terminal-settle-bypass")
         }
 
@@ -1762,6 +1812,7 @@ class KeyInterceptor: ObservableObject {
         localReplayEventCount = nil
         checkAfterNavigation = false
         replayedDowns.removeAll()
+        terminalBufferedDowns.removeAll()
         bufferedKeyEvents = []
     }
     

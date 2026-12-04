@@ -35,11 +35,15 @@ struct InputDiagnosticsSmoke {
                "disabled tap is distinct from running engine")
         expect(InputDiagnostics.eventTap(snapshot()).severity == .ok,
                "valid enabled tap reports only tap health")
-        let secure = InputDiagnostics.secureInput(enabled: true)
-        expect(secure.severity == .information && secure.detail.contains("확정할 수 없습니다"),
-               "Secure Input is evidence, not a proven root cause")
-        expect(InputDiagnostics.secureInput(enabled: false).severity == .ok,
-               "Secure Input disabled")
+        let secure = InputDiagnostics.secureInput(enabled: true, localSwitchActive: true)
+        expect(secure.severity == .warning && secure.detail.contains("입력 메뉴"),
+               "local switching pauses while secure and the system input menu is available")
+        expect(InputDiagnostics.secureInput(enabled: true, localSwitchActive: false).severity == .information,
+               "a secure session does not diagnose a VDI relay or stopped engine")
+        for active in [true, false] {
+            expect(InputDiagnostics.secureInput(enabled: false, localSwitchActive: active).severity == .ok,
+                   "cleared Secure Input has no active warning")
+        }
         for (name, id) in [("두벌식", "com.apple.inputmethod.Korean.2SetKorean"),
                            ("ABC", "com.apple.keylayout.ABC")] {
             let selected = InputDiagnostics.selectedInputSource(name: name, id: id)

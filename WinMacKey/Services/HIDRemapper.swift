@@ -2,6 +2,7 @@ import Foundation
 import os.log
 import IOKit.hidsystem
 import IOKit
+import Carbon.HIToolbox
 
 struct HIDMappingDiagnosticSnapshot {
     enum Status { case notChecked, verified, failed }
@@ -161,6 +162,7 @@ final class SystemHIDMappingBackend: HIDMappingBackend {
 /// Transactions and cleanup share one lock. Cleanup restores only source keys whose
 /// current value is still one we wrote, preserving unrelated or subsequently changed keys.
 class HIDRemapper {
+    enum InputRouteApplication { case applied, fellBackToF16, unverified }
     static let shared = HIDRemapper()
     static var skipExternalHidutilCallsForTesting = false
     private let logger = Logger(subsystem: "com.winmackey.app", category: "HIDRemapper")
@@ -231,6 +233,7 @@ class HIDRemapper {
         0x38: 0x7000000E1, 0x3C: 0x7000000E5,
         0x39: 0x700000039,
         0x6A: 0x70000006B, // F16: active local trigger / VDI relay
+        0x40: 0x70000006C, // F17: optional macOS input-source shortcut
         0x4F: 0x70000006D, 0x50: 0x70000006E, // Historical F18/F19 profile compatibility
         0x3F: 0xFF00000003
     ]
@@ -239,7 +242,7 @@ class HIDRemapper {
         0x7000000E2: "Option", 0x7000000E6: "Right Option",
         0x7000000E3: "Command", 0x7000000E7: "Right Command",
         0x7000000E1: "Shift", 0x7000000E5: "Right Shift",
-        0x700000039: "Caps Lock", 0x70000006B: "F16",
+        0x700000039: "Caps Lock", 0x70000006B: "F16", 0x70000006C: "F17",
         0x70000006D: "F18", 0x70000006E: "F19", 0xFF00000003: "Fn/Globe"
     ]
     static let internalKeyboardMatchJSON = "{\"Product\":\"Apple Internal Keyboard / Trackpad\"}"
@@ -251,12 +254,31 @@ class HIDRemapper {
         applyDeviceMappingsSync(mappings, matching: Self.internalKeyboardIdentifier)
     }
     func clearMappingsForInternalKeyboardSync() { clearDeviceMappingsSync(matching: Self.internalKeyboardIdentifier) }
+    /// The event tap has one routing policy for all keyboards. If any service
+    /// cannot take F17, keep processing F16 and restore it on the whole plan.
+    func applyInputRouteSync(
+        globalMappings: [Int64: Int64],
+        deviceMappings: [(device: KeyboardDeviceIdentifier, mappings: [Int64: Int64])]
+    ) -> InputRouteApplication {
+        synchronized {
+            guard checkOwnership(operation: "applyInputRouteSync"), let trigger = imeTriggerMapping else { return .unverified }
+            for _ in 0..<2 {
+                if reapplyMappingLayersSync(globalMappings: globalMappings, deviceMappings: deviceMappings) { return .applied }
+            }
+            guard trigger.dst == Int64(kVK_F17) else { return .unverified }
+            imeTriggerMapping = (src: trigger.src, dst: Int64(kVK_F16))
+            return reapplyMappingLayersSync(globalMappings: globalMappings, deviceMappings: deviceMappings)
+                ? .fellBackToF16 : .unverified
+        }
+    }
+
+    @discardableResult
     func reapplyMappingLayersSync(
         globalMappings: [Int64: Int64],
         deviceMappings: [(device: KeyboardDeviceIdentifier, mappings: [Int64: Int64])]
-    ) {
+    ) -> Bool {
         synchronized {
-            guard checkOwnership(operation: "reapplyMappingLayersSync") else { return }
+            guard checkOwnership(operation: "reapplyMappingLayersSync") else { return false }
             do {
                 // Resolve all layers before the first write, so device originals are never
                 // captured after a global write has overwritten them.
@@ -277,7 +299,11 @@ class HIDRemapper {
                     apply(assignment.mappings, key: key, matching: key == "global" ? nil : key, owner: assignment.owner)
                 }
                 failures.removeValue(forKey: "discovery")
-            } catch { failed(key: "discovery", error: error) }
+                return plan.keys.allSatisfy { failures[$0] == nil }
+            } catch {
+                failed(key: "discovery", error: error)
+                return false
+            }
         }
     }
     func applyDeviceMappingsSync(_ mappings: [Int64: Int64], matching device: KeyboardDeviceIdentifier) {

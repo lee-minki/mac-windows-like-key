@@ -24,6 +24,7 @@ struct DashboardView: View {
     @AppStorage(ScrollDirection.mouseKey) private var reverseMouse = true
     @AppStorage(ScrollDirection.trackpadKey) private var reverseTrackpad = false
     @State private var selectedSection: SettingsSection = .general
+    @State private var nativeShortcutConfigured = false
 
     /// 키보드 바인딩 capture sheet 가 띄워질 대상 프로필.
     /// nil 이면 sheet 닫힘. 키보드 바인딩 UX 의 핵심 state.
@@ -114,9 +115,12 @@ struct DashboardView: View {
                     }
                     Divider()
                     debugRow("기본 전환 키", value: "Right Command")
-                    debugRow("Mac 전환 단축키", value: "Control + Space")
-                    debugRow("VDI 전달 키", value: "F16")
-                    debugRow("전환 횟수", value: "\(appState.stateManager.switchCount)회")
+                    Toggle("Mac에서 시스템 한영 전환키(F17) 사용", isOn: $appState.nativeLocalInputSourceKey)
+                    if appState.nativeLocalInputSourceKey {
+                        nativeShortcutSetup
+                    }
+                    debugRow("VDI 기본 전달 키", value: "F16")
+                    debugRow(appState.nativeLocalInputSourceKey ? "앱이 처리한 전환 횟수" : "전환 횟수", value: "\(appState.stateManager.switchCount)회")
                     debugRow("평균 엔진 처리 시간", value: String(format: "%.2f ms", appState.keyInterceptor.averageLatencyMs))
                 }
 
@@ -255,6 +259,37 @@ struct DashboardView: View {
     }
     
     // MARK: - Profiles Tab
+
+    private var nativeShortcutSetup: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            Label(nativeShortcutConfigured ? "다음 입력 소스 단축키에 F17 등록됨" : "다음 입력 소스 단축키에 F17 등록 필요",
+                  systemImage: nativeShortcutConfigured ? "checkmark.circle" : "exclamationmark.triangle")
+                .foregroundStyle(nativeShortcutConfigured ? Color.green : Color.orange)
+            if !nativeShortcutConfigured {
+                Text(NativeInputSourceShortcut.setup)
+                Button("키보드 설정 열기") {
+                    if let url = URL(string: "x-apple.systempreferences:com.apple.Keyboard-Settings.extension") {
+                        NSWorkspace.shared.open(url)
+                    }
+                }
+            }
+            if appState.inputRouteWarning == nil {
+                Text("F17을 등록하면 오른쪽 Command로 활성화된 Mac 입력 소스를 차례로 선택합니다. 등록 전에는 평소처럼 WinMac Key가 전환합니다.")
+            }
+            Text("되돌리려면 이 옵션을 끄고 시스템 설정의 ‘다음 소스 선택’을 원래 단축키와 체크 상태로 복원하세요.")
+                .foregroundStyle(.secondary)
+            Button("등록 상태 다시 확인") {
+                nativeShortcutConfigured = NativeInputSourceShortcut.isConfigured
+                appState.refreshActiveProfileForCurrentContext()
+            }
+        }
+        .font(.caption)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .onAppear { nativeShortcutConfigured = NativeInputSourceShortcut.isConfigured }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            nativeShortcutConfigured = NativeInputSourceShortcut.isConfigured
+        }
+    }
 
     private var profilesTab: some View {
         VStack(spacing: 0) {

@@ -105,9 +105,16 @@ struct InputStatusCard: View {
                     .font(.system(size: 22, weight: .bold))
                     .lineLimit(2)
                     .foregroundStyle(.white)
-                Text(appState.isVdiMode ? "원격 세션에 F16 전달" : (appState.isRemoteMacMode ? "원격 Mac 연결" : "로컬 Mac"))
-                    .font(.caption)
-                    .foregroundStyle(Color.white.opacity(0.82))
+                if let warning = appState.inputRouteWarning {
+                    Label(warning, systemImage: "exclamationmark.triangle.fill")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(Color.yellow)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else {
+                    Text(appState.isVdiMode ? "원격 세션에 F16 전달" : (appState.isRemoteMacMode ? "원격 Mac 연결" : "로컬 Mac"))
+                        .font(.caption)
+                        .foregroundStyle(Color.white.opacity(0.82))
+                }
             }
             Spacer(minLength: 8)
             Text(appState.stateManager.currentSourceShortName)

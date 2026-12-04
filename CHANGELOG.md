@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ---
 
+## [Unreleased] — v1.8.12
+
+- 다른 앱이 보안 입력을 유지해 오른쪽 Command를 받을 수 없을 때, macOS가 로컬 한영 전환을 직접 처리하는 F17 옵션을 사용할 수 있습니다. 등록 방법과 현재 상태를 설정과 Doctor에서 확인할 수 있습니다. [설정 및 복원](docs/SETUP_GUIDE.md#native-local-ime) · [이슈 #12](https://github.com/lee-minki/mac-windows-like-key/issues/12)
+- 전환 키를 뗀 이벤트가 누락된 뒤 처음 누른 키도 새 전환 요청으로 처리합니다. Codex 등에서 전환 전에 누른 Space의 반복과 뗌이 전환 대기열에 들어가던 동작을 수정했습니다. [이슈 #6](https://github.com/lee-minki/mac-windows-like-key/issues/6)
+
+---
+
 ## [1.8.11] — 2026-11-30
 
 - App Store 검색칸에서 한영 전환 직후 입력 소스가 잠깐 바뀌었다 되돌아올 때, 빠르게 이어 누른 두 번째 전환까지 두 구간의 글자가 반대 언어로 입력될 수 있는 문제를 개선했습니다. [이슈 #12](https://github.com/lee-minki/mac-windows-like-key/issues/12)

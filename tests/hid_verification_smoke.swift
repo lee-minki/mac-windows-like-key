@@ -1,4 +1,5 @@
 import Foundation
+import Carbon.HIToolbox
 
 final class FakeHIDBackend: HIDMappingBackend {
     var maps: [String: [UInt64: UInt64]] = [:]
@@ -7,6 +8,7 @@ final class FakeHIDBackend: HIDMappingBackend {
     var writes: [(String, [UInt64: UInt64])] = []
     var failReadNumbers: Set<Int> = []
     var failWrites = false
+    var dropWrite: ((String, [UInt64: UInt64]) -> Bool)?
     var ignoreWrites = false
     var unavailableScopes: Set<String> = []
 
@@ -30,7 +32,7 @@ final class FakeHIDBackend: HIDMappingBackend {
         let scope = matching ?? "global"
         writes.append((scope, mappings))
         if failWrites { throw HIDMappingError.commandFailed(1) }
-        if !ignoreWrites { maps[scope] = mappings }
+        if !ignoreWrites, dropWrite?(scope, mappings) != true { maps[scope] = mappings }
     }
 }
 
@@ -56,6 +58,8 @@ struct HIDVerificationSmoke {
         restoreFailureRetry()
         externalChanges()
         scopeIsolationAndLayout()
+        nativeLocalRelayAndRestoration()
+        partialTriggerWrites()
         reconnect()
         print("hid_verification_smoke: PASS (\(scenarios) scenarios; injected backend only, no system HID writes)")
     }
@@ -206,6 +210,79 @@ struct HIDVerificationSmoke {
         require(backend.maps == baseline, "distinct originals of same-selector services restored separately")
         pass("global/device plan, multiple services, unchanged F16 and VDI layout, distinct baseline restoration")
     }
+    static func nativeLocalRelayAndRestoration() {
+        let f17: UInt64 = 0x70000006C
+        let backend = FakeHIDBackend()
+        let keyboard = KeyboardDeviceIdentifier(vendorId: 1133, productId: 45964, productName: "Keys-To-Go 2")
+        backend.resolved["global"] = ["internal", "external"]
+        backend.resolved[keyboard.hidutilMatchingJSON!] = ["external"]
+        let baseline = ["internal": [foreign: control], "external": [rightCommand: option, command: option]]
+        backend.maps = baseline
+        let remapper = make(backend)
+        let interceptor = KeyInterceptor()
+        interceptor.nativeLocalInputSourceKey = true
+
+        for (inVDI, expectedUsage) in [(false, f17), (true, f16), (false, f17)] {
+            interceptor.isVdiAppFocused = inVDI
+            remapper.imeTriggerMapping = (src: Int64(kVK_RightCommand), dst: interceptor.inputSourceHIDKeyCode)
+            remapper.reapplyMappingLayersSync(globalMappings: [:], deviceMappings: [(keyboard, [0x37: 0x3B])])
+            require(backend.maps["internal"] == [foreign: control, rightCommand: expectedUsage],
+                    "unbound keyboard must keep unrelated keys and receive the selected trigger")
+            require(backend.maps["external"] == [command: control, rightCommand: expectedUsage],
+                    "bound keyboard must keep its profile while changing the trigger")
+            require(remapper.diagnosticSnapshot.status == .verified, "trigger transition must verify every service")
+        }
+        remapper.restorePreExistingMappingsAndClearInternal()
+        remapper.releaseOwnership()
+        require(backend.maps == baseline, "engine off must restore each keyboard's original mappings")
+        pass("Right Command changes between F17 and F16 across services and restores preexisting mappings")
+    }
+
+    static func partialTriggerWrites() {
+        let f17: UInt64 = 0x70000006C
+        let backend = FakeHIDBackend()
+        let baseline = ["internal": [foreign: control], "external": [rightCommand: option]]
+        backend.resolved["global"] = ["internal", "external"]
+        backend.maps = baseline
+        let remapper = make(backend)
+        func applyTrigger(_ code: Int) -> HIDRemapper.InputRouteApplication {
+            remapper.imeTriggerMapping = (Int64(kVK_RightCommand), Int64(code))
+            return remapper.applyInputRouteSync(globalMappings: [:], deviceMappings: [])
+        }
+        require(applyTrigger(kVK_F16) == .applied, "both keyboards start on F16")
+        var missed = 0
+        backend.dropWrite = { scope, map in
+            guard scope == "internal", map[rightCommand] == f17, missed == 0 else { return false }
+            missed += 1
+            return true
+        }
+        require(applyTrigger(kVK_F17) == .applied, "retry a single failed F17 verification")
+        require(missed == 1 && backend.maps.values.allSatisfy { $0[rightCommand] == f17 }, "F17 verified across both keyboards")
+        require(applyTrigger(kVK_F16) == .applied, "return both keyboards to F16")
+        backend.dropWrite = { scope, map in scope == "internal" && map[rightCommand] == f17 }
+        require(applyTrigger(kVK_F17) == .fellBackToF16, "persistent F17 mismatch selects managed route")
+        require(backend.maps.values.allSatisfy { $0[rightCommand] == f16 }, "keyboard that accepted F17 also returns to F16")
+        require(remapper.imeTriggerMapping?.dst == Int64(kVK_F16), "later reapply uses restored policy")
+        backend.dropWrite = { scope, map in
+            (scope == "internal" && map[rightCommand] == f17) || (scope == "external" && map[rightCommand] == f16)
+        }
+        require(applyTrigger(kVK_F17) == .unverified, "a failed fallback must not report restored F16")
+        require(backend.maps["external"]?[rightCommand] == f17 && remapper.diagnosticSnapshot.status == .failed,
+                "failed rollback remains visible and retains its undo record")
+        backend.dropWrite = nil
+        require(applyTrigger(kVK_F17) == .applied, "recovery on next profile activation")
+        backend.dropWrite = { scope, map in scope == "internal" && map[rightCommand] == f16 }
+        require(applyTrigger(kVK_F16) == .unverified, "partial return to VDI must not report verified F16")
+        require(backend.maps["internal"]?[rightCommand] == f17 && backend.maps["external"]?[rightCommand] == f16,
+                "failed remote transition keeps partial state diagnosable")
+        require(remapper.diagnosticSnapshot.status == .failed, "failed service remains visible")
+        backend.dropWrite = nil
+        require(applyTrigger(kVK_F16) == .applied, "connection recovery can complete the remote transition")
+        remapper.restorePreExistingMappingsAndClearInternal()
+        require(backend.maps == baseline, "retry and rollback preserve original per-device state")
+        pass("partial F17 retry, all-device F16 fallback, unverified remote route and restoration")
+    }
+
     static func reconnect() {
         let backend = FakeHIDBackend()
         backend.resolved["global"] = ["service:old"]
