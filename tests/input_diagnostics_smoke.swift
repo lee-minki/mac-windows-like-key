@@ -1,4 +1,6 @@
 import Foundation
+import Carbon.HIToolbox
+import CoreGraphics
 
 @main
 struct InputDiagnosticsSmoke {
@@ -35,6 +37,23 @@ struct InputDiagnosticsSmoke {
                "disabled tap is distinct from running engine")
         expect(InputDiagnostics.eventTap(snapshot()).severity == .ok,
                "valid enabled tap reports only tap health")
+        let control = Int(CGEventFlags.maskControl.rawValue)
+        func hotkey(_ enabled: Bool, _ keys: [Int]) -> [String: Any] {
+            ["enabled": enabled, "value": ["parameters": keys]]
+        }
+        let space = [65535, kVK_Space, control]
+        expect(NativeInputSourceShortcut.hasManagedControlSpace(hotkey(true, space)), "enabled Control+Space")
+        let unsuitableShortcuts: [(String, [String: Any]?)] = [
+            ("missing", nil), ("missing enabled flag", ["value": ["parameters": space]]),
+            ("disabled", hotkey(false, space)), ("missing modifiers", hotkey(true, [65535, kVK_Space])),
+            ("wrong key", hotkey(true, [65535, kVK_F17, control])),
+            ("bare Space", hotkey(true, [65535, kVK_Space, 0])),
+            ("extra Shift", hotkey(true, [65535, kVK_Space, control | Int(CGEventFlags.maskShift.rawValue)])),
+            ("malformed parameters", ["enabled": true, "value": ["parameters": "Control+Space"]])
+        ]
+        for (name, entry) in unsuitableShortcuts {
+            expect(!NativeInputSourceShortcut.hasManagedControlSpace(entry), "skip managed shortcut when \(name)")
+        }
         let secure = InputDiagnostics.secureInput(enabled: true, localSwitchActive: true)
         expect(secure.severity == .warning && secure.detail.contains("입력 메뉴"),
                "local switching pauses while secure and the system input menu is available")

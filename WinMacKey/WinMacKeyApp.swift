@@ -641,6 +641,7 @@ class AppState: ObservableObject {
     // MARK: - IME Trigger HID Remap
 
     private func updateIMETriggerRemap() {
+        keyInterceptor.nativeTriggerHasControlSpace = nativeLocalInputSourceKey && NativeInputSourceShortcut.hasManagedControlSpace
         keyInterceptor.nativeLocalInputSourceKey = KeyInterceptor.shouldEnableNativeLocalKey(
             requested: nativeLocalInputSourceKey,
             frontmostBundleId: keyInterceptor.cachedBundleId,

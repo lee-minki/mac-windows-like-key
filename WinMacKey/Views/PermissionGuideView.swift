@@ -72,7 +72,7 @@ enum SetupCheckService {
             issues.append(SetupIssue(
                 kind: .inputSourceShortcut,
                 title: "‘이전 입력 소스 선택’ 단축키 꺼짐",
-                detail: "기본 전환 방식과 Mac 화면 공유에는 ⌃Space(‘이전 입력 소스 선택’)가 필요합니다. 시스템 설정 → 키보드 → 키보드 단축키 → 입력 소스에서 이 항목을 켜 주세요.",
+                detail: "‘이전 입력 소스 선택’을 Control+Space로 지정하면 WinMac Key가 Chrome과 App Store의 일반 입력에서 전환을 확인합니다. 이 단축키가 꺼져 있으면 등록된 F17은 macOS가 처리합니다. 기본 전환 방식과 Mac 화면 공유에도 Control+Space가 쓰입니다.",
                 actionTitle: "키보드 설정 열기",
                 severity: .warning
             ))

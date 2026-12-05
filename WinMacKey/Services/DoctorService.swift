@@ -198,7 +198,7 @@ class DoctorService: ObservableObject {
                                       status: .warning, fixAction: nil))
         } else if snapshot.isRunning && nativeRoute {
             let detail = NativeInputSourceShortcut.isConfigured
-                ? "등록된 F17은 macOS가 처리합니다. 오른쪽 Command를 눌러 같은 입력칸에서 한글과 영문이 번갈아 입력되는지 확인하세요."
+                ? NativeInputSourceShortcut.routingDescription
                 : "시스템 설정에서 오른쪽 Command를 눌러 F17 단축키를 등록할 수 있습니다."
             checks.append(DoctorCheck(category: .engine, title: "Mac 시스템 전환키 (F17)",
                                       detail: detail, status: .information, fixAction: nil))
@@ -375,7 +375,8 @@ class DoctorService: ObservableObject {
         }
 
         // SymbolicHotKeys 60 = "이전 입력 소스 선택"
-        let route = configured ? "Mac 화면 공유" : "일반 Mac 앱 및 Mac 화면 공유"
+        let route = configured ? "Chrome·App Store의 일반 입력 및 Mac 화면 공유" : "일반 Mac 앱 및 Mac 화면 공유"
+        let fallback = configured ? " 등록된 로컬 F17은 macOS에서 직접 처리합니다." : ""
         let expectedKeyCode = 49        // Space
         let expectedModifiers = 262144 // Control
 
@@ -383,7 +384,7 @@ class DoctorService: ObservableObject {
             checks.append(DoctorCheck(
                 category: .inputSource,
                 title: "이전 입력 소스 단축키",
-                detail: "\(route)에 쓰는 단축키 상태를 읽지 못했습니다. 시스템 설정 → 키보드 → 키보드 단축키 → 입력 소스에서 '이전 입력 소스 선택'이 Control+Space인지 확인하세요.",
+                detail: "\(route)에 쓰는 단축키 상태를 읽지 못했습니다.\(fallback) 시스템 설정 → 키보드 → 키보드 단축키 → 입력 소스에서 ‘이전 입력 소스 선택’을 확인하세요.",
                 status: .warning,
                 fixAction: .openSystemSettings
             ))
@@ -394,8 +395,8 @@ class DoctorService: ObservableObject {
             checks.append(DoctorCheck(
                 category: .inputSource,
                 title: "이전 입력 소스 단축키",
-                detail: "\(route)에서 사용하는 단축키입니다. 시스템 설정 → 키보드 → 키보드 단축키 → 입력 소스에서 이 항목을 켜고 Control+Space로 설정하세요.",
-                status: .error,
+                detail: "‘이전 입력 소스 선택’이 꺼져 있습니다.\(fallback) \(route)에서 WinMac Key가 전환하려면 이 항목을 켜고 Control+Space로 설정하세요.",
+                status: configured ? .warning : .error,
                 fixAction: .openSystemSettings
             ))
             return
@@ -414,8 +415,8 @@ class DoctorService: ObservableObject {
             checks.append(DoctorCheck(
                 category: .inputSource,
                 title: "이전 입력 소스 단축키",
-                detail: "현재 단축키는 \(currentShortcut)입니다. \(route)에 사용하려면 ‘이전 입력 소스 선택’을 Control+Space로 바꾸세요.",
-                status: .error,
+                detail: "현재 단축키는 \(currentShortcut)입니다.\(fallback) \(route)에 사용하려면 ‘이전 입력 소스 선택’을 Control+Space로 바꾸세요.",
+                status: configured ? .warning : .error,
                 fixAction: .openSystemSettings
             ))
         }

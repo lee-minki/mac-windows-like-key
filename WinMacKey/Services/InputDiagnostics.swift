@@ -2,22 +2,41 @@ import Foundation
 import Carbon.HIToolbox
 import CoreGraphics
 
-/// macOS Keyboard Shortcuts > Input Sources > Select next source in Input menu.
+/// Read-only checks of the two macOS Input Sources keyboard shortcuts.
 enum NativeInputSourceShortcut {
-    static var isConfigured: Bool {
+    private static func entry(_ id: String) -> [String: Any]? {
         let shortcuts = UserDefaults.standard.persistentDomain(forName: "com.apple.symbolichotkeys")?["AppleSymbolicHotKeys"] as? [String: Any]
-        return isConfigured(shortcuts?["61"] as? [String: Any])
+        return shortcuts?[id] as? [String: Any]
     }
 
-    static func isConfigured(_ entry: [String: Any]?) -> Bool {
+    static var isConfigured: Bool {
+        isConfigured(entry("61"))
+    }
+
+    static var hasManagedControlSpace: Bool {
+        hasManagedControlSpace(entry("60"))
+    }
+
+    private static func enabledShortcut(_ entry: [String: Any]?) -> (key: Int, modifiers: Int)? {
         guard entry?["enabled"] as? Bool == true,
               let value = entry?["value"] as? [String: Any],
               let parameters = value["parameters"] as? [Int],
-              parameters.count == 3 else { return false }
-        // macOS may store the function-key flag for a bare F17 shortcut.
-        let modifiers = parameters[2]
-        return parameters[1] == kVK_F17 && (modifiers == 0 || modifiers == Int(CGEventFlags.maskSecondaryFn.rawValue))
+              parameters.count == 3 else { return nil }
+        return (parameters[1], parameters[2])
     }
+
+    static func isConfigured(_ entry: [String: Any]?) -> Bool {
+        guard let shortcut = enabledShortcut(entry), shortcut.key == kVK_F17 else { return false }
+        // macOS may store the function-key flag for a bare F17 shortcut.
+        return shortcut.modifiers == 0 || shortcut.modifiers == Int(CGEventFlags.maskSecondaryFn.rawValue)
+    }
+
+    static func hasManagedControlSpace(_ entry: [String: Any]?) -> Bool {
+        guard let shortcut = enabledShortcut(entry) else { return false }
+        return shortcut.key == kVK_Space && shortcut.modifiers == Int(CGEventFlags.maskControl.rawValue)
+    }
+
+    static let routingDescription = "오른쪽 Command만 누르면 macOS가 F17로 다음 입력 소스를 선택합니다. Chrome과 App Store의 일반 입력에서는 ‘이전 입력 소스 선택’에 Control+Space가 등록된 경우 WinMac Key가 전환을 처리합니다. 보안 입력 중이거나 Control+Space 등록을 확인할 수 없으면 macOS가 처리합니다. Shift 등 다른 키를 함께 누르면 해당 조합을 macOS에 전달합니다."
 
     static let setup = "엔진을 켠 뒤 시스템 설정 → 키보드 → 키보드 단축키 → 입력 소스에서 ‘입력 메뉴에서 다음 소스 선택’의 기존 설정을 기록한 뒤 항목을 켜세요. 단축키를 더블 클릭하고 실제 오른쪽 Command만 눌러 F17을 등록하세요. ‘이전 입력 소스 선택’의 Control+Space는 그대로 두세요."
 }

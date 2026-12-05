@@ -105,6 +105,7 @@ enum Probe {
     static var activeUntil: DispatchTime?
     static var appActive: Bool { activeUntil.map { DispatchTime.now() < $0 } ?? true }
     static var secureInputEnabled = false
+    static var physicalControlHeld = false
     static var afterDelivery: ((Int, CGEventType, String) -> Void)?
     static var redirectAfterWorkerRead = false
     static var replayUnavailableStatus: AXError = .cannotComplete
@@ -145,9 +146,9 @@ enum Probe {
         afterDelivery?(Int(event.getIntegerValueField(.keyboardEventKeycode)), event.type, via)
     }
 
-    static func press(_ app: KeyInterceptor, _ code: Int, down: Bool, autorepeat: Bool = false) {
+    static func press(_ app: KeyInterceptor, _ code: Int, down: Bool, autorepeat: Bool = false, flags: CGEventFlags = []) {
         let event = CGEvent(keyboardEventSource: isolated, virtualKey: CGKeyCode(code), keyDown: down)!
-        event.flags = []
+        event.flags = code == kVK_F17 ? flags.union(.maskSecondaryFn) : flags
         event.setIntegerValueField(.keyboardEventAutorepeat, value: autorepeat ? 1 : 0)
         app.feed(event)
     }
@@ -418,6 +419,76 @@ enum Probe {
         }
     }
 
+    @MainActor private static func testNativeShortcutTyping() {
+        for bundle in ["com.google.Chrome", "com.apple.AppStore"] {
+            let fixture = Fixture("A", bundle)
+            field = "search"
+            fixture.app.nativeLocalInputSourceKey = true
+            fixture.app.nativeTriggerHasControlSpace = true
+            fixture.app.nativeTriggerFrontmostBundleID = { Probe.bundle }
+
+            // F17 and the next letter overlap. The vowel arrives before the
+            // consonant is released, the way fast two-set Korean is typed.
+            let firstKeys = [kVK_ANSI_G, kVK_ANSI_O, kVK_ANSI_Q, kVK_ANSI_H, kVK_ANSI_K, kVK_Space]
+            press(fixture.app, kVK_F17, down: true)
+            press(fixture.app, kVK_ANSI_G, down: true)
+            press(fixture.app, kVK_F17, down: true, autorepeat: true)
+            press(fixture.app, kVK_F17, down: false)
+            press(fixture.app, kVK_ANSI_O, down: true)
+            press(fixture.app, kVK_ANSI_G, down: false)
+            press(fixture.app, kVK_ANSI_O, down: false)
+            for key in firstKeys.dropFirst(2) { tap(fixture.app, key) }
+            tap(fixture.app, kVK_F17)
+            tap(fixture.app, kVK_ANSI_A)
+            precondition(out.isEmpty, "F17 and following keys must wait for managed source verification")
+            let expected = [kVK_ANSI_G, kVK_ANSI_O, kVK_ANSI_G, kVK_ANSI_O]
+                + firstKeys.dropFirst(2).flatMap { [$0, $0] } + [kVK_ANSI_A, kVK_ANSI_A]
+            waitUntil { out.count >= expected.count }
+            precondition(out.map(\.code) == expected && out.prefix(4).map(\.down) == [true, true, false, false])
+            precondition(out.dropLast(2).allSatisfy { $0.language == "K" } && out.suffix(2).allSatisfy { $0.language == "A" },
+                         "\(bundle) must deliver each fragment under the source selected by its own F17 press")
+            precondition(fixture.completed == 2 && fixture.inputs.toggles == 2 && !fixture.inputs.controlHeld)
+        }
+        let passCases = [("com.google.Chrome", true), ("com.apple.AppStore", true),
+                         ("com.apple.Music", false), ("com.openai.codex", false), ("com.apple.systempreferences", false)]
+        for (bundle, secure) in passCases {
+            let fixture = Fixture("A", bundle)
+            fixture.app.nativeLocalInputSourceKey = true
+            fixture.app.nativeTriggerHasControlSpace = true
+            fixture.app.nativeTriggerFrontmostBundleID = { Probe.bundle }
+            secureInputEnabled = secure
+            tap(fixture.app, kVK_F17)
+            precondition(out.map(\.code) == [kVK_F17, kVK_F17] && out.map(\.down) == [true, false] &&
+                         out.allSatisfy { $0.via == "pass" && $0.flags == .maskSecondaryFn })
+            precondition(fixture.inputs.requests == 0 && fixture.app.activeBufferedReplayWindowForTesting == "none")
+        }
+        // A returning F17 can carry Control from our still-active synthetic
+        // chord. A physical Control+F17 pressed at that same moment is separate.
+        for physical in [false, true] {
+            let fixture = Fixture("A", "com.google.Chrome")
+            fixture.app.nativeLocalInputSourceKey = true
+            fixture.app.nativeTriggerHasControlSpace = true
+            fixture.app.nativeTriggerFrontmostBundleID = { Probe.bundle }
+            tap(fixture.app, kVK_F17)
+            tap(fixture.app, kVK_ANSI_R)
+            waitUntil { fixture.inputs.controlHeld }
+            physicalControlHeld = physical
+            press(fixture.app, kVK_F17, down: true, flags: .maskControl)
+            press(fixture.app, kVK_F17, down: false, flags: .maskControl)
+            physicalControlHeld = false
+            tap(fixture.app, kVK_ANSI_A)
+            waitUntil { out.filter { $0.code == kVK_ANSI_A }.count == 2 }
+            let forwardedF17 = out.filter { $0.code == kVK_F17 }
+            precondition(forwardedF17.count == (physical ? 2 : 0))
+            precondition(forwardedF17.allSatisfy { $0.flags == [.maskControl, .maskSecondaryFn] && $0.via == "pass" })
+            precondition(fixture.inputs.toggles == (physical ? 1 : 2))
+            let typed = out.filter { $0.code != kVK_F17 }
+            precondition(typed.map(\.code) == [kVK_ANSI_R, kVK_ANSI_R, kVK_ANSI_A, kVK_ANSI_A])
+            let lastLanguage = physical ? "K" : "A"
+            precondition(typed.map(\.language) == ["K", "K", lastLanguage, lastLanguage])
+        }
+    }
+
     @MainActor private static func testQueuedStoreReturnAfterTransientKorean() {
         for end in ["same field", "other field", "secure"] {
             let f = Fixture("A", "com.apple.AppStore")
@@ -496,6 +567,7 @@ enum Probe {
                                                              reason: "Testing keyboard replay deadlines")
         defer { ProcessInfo.processInfo.endActivity(activity) }
         HIDRemapper.skipExternalHidutilCallsForTesting = true
+        testNativeShortcutTyping()
         testQueuedStoreReturnAfterTransientKorean()
         testStoreReturnWhileShiftOverlapsSpace()
         testInputArrivingDuringReplay()
@@ -1056,6 +1128,7 @@ private final class Fixture {
         Probe.transition = nil
         Probe.activeUntil = nil
         Probe.secureInputEnabled = false
+        Probe.physicalControlHeld = false
         Probe.afterDelivery = nil
         Probe.replayUnavailableStatus = .cannotComplete
         Probe.delayFieldRead = false

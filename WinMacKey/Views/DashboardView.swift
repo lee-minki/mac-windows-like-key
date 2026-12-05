@@ -120,7 +120,7 @@ struct DashboardView: View {
                         nativeShortcutSetup
                     }
                     debugRow("VDI 기본 전달 키", value: "F16")
-                    debugRow(appState.nativeLocalInputSourceKey ? "앱이 처리한 전환 횟수" : "전환 횟수", value: "\(appState.stateManager.switchCount)회")
+                    debugRow("앱이 처리한 전환 요청", value: "\(appState.stateManager.switchCount)회")
                     debugRow("평균 엔진 처리 시간", value: String(format: "%.2f ms", appState.keyInterceptor.averageLatencyMs))
                 }
 
@@ -274,7 +274,7 @@ struct DashboardView: View {
                 }
             }
             if appState.inputRouteWarning == nil {
-                Text("F17을 등록하면 오른쪽 Command로 활성화된 Mac 입력 소스를 차례로 선택합니다. 등록 전에는 평소처럼 WinMac Key가 전환합니다.")
+                Text(NativeInputSourceShortcut.routingDescription)
             }
             Text("되돌리려면 이 옵션을 끄고 시스템 설정의 ‘다음 소스 선택’을 원래 단축키와 체크 상태로 복원하세요.")
                 .foregroundStyle(.secondary)

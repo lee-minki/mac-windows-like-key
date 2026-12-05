@@ -81,6 +81,7 @@ class KeyInterceptor: ObservableObject {
     private var triggerDownPassesThrough: Bool?
     private enum F17Route {
         case system
+        case verifiedLocal
         case mapped(Int64?)
     }
     private var heldF17Route: F17Route?
@@ -464,6 +465,12 @@ class KeyInterceptor: ObservableObject {
     }
 
     var nativeLocalInputSourceKey = false
+    var nativeTriggerHasControlSpace = false
+    var nativeTriggerFrontmostBundleID: () -> String? = { NSWorkspace.shared.frontmostApplication?.bundleIdentifier }
+    var nativeTriggerSecureInputEnabled: () -> Bool = { KeyInterceptor.secureInputEnabled }
+    static func verifiesNativeTrigger(in bundle: String?) -> Bool {
+        bundle == "com.google.Chrome" || bundle == "com.apple.AppStore"
+    }
     private var usesNativeLocalInputSourceKey: Bool {
         nativeLocalInputSourceKey && !isVdiAppFocused && !isRemoteMacAppFocused
     }
@@ -794,7 +801,8 @@ class KeyInterceptor: ObservableObject {
 
     func beginInputSourceCommitWindow() {
         assert(Thread.isMainThread, "beginInputSourceCommitWindow must run on main thread (buffered replay contract)")
-        guard !isVdiAppFocused, !usesNativeLocalInputSourceKey else { return }
+        guard !isVdiAppFocused, !usesNativeLocalInputSourceKey ||
+              (nativeTriggerHasControlSpace && Self.verifiesNativeTrigger(in: cachedBundleId)) else { return }
         // P10 fix (v1.6.1): 터미널은 toggleDirectly() 가 직접 TIS 토글하므로 commit window 불필요.
         // 220ms 동안 ESC/Backspace/paste 가 buffer 됐다가 replay 되면 SSH escape sequence 와 충돌해 화면 깨짐.
         // (참고: 정상 분기는 WinMacKeyApp.onInputSourceToggle 에서 isTerminalMode 일 때 handleTerminalTrigger 로 보내지만,
@@ -1215,14 +1223,31 @@ class KeyInterceptor: ObservableObject {
         let keyCode = event.getIntegerValueField(.keyboardEventKeycode)
         var destination = keyMappings[keyCode]
         if keyCode == Int64(kVK_F17), type == .keyDown || type == .keyUp {
-            let current: F17Route = usesNativeLocalInputSourceKey ? .system : .mapped(destination)
-            if type == .keyDown, event.getIntegerValueField(.keyboardEventAutorepeat) == 0 {
-                heldF17Route = current
+            if !isVdiAppFocused, nativeTriggerSecureInputEnabled() {
+                cancelForSecureInput()
+                return Unmanaged.passUnretained(event)
             }
-            let route = heldF17Route ?? current
+            let newPress = type == .keyDown && event.getIntegerValueField(.keyboardEventAutorepeat) == 0
+            let fallback: F17Route = usesNativeLocalInputSourceKey ? .system : .mapped(destination)
+            if newPress {
+                if usesNativeLocalInputSourceKey, nativeTriggerHasControlSpace, !isTerminalAppFocused,
+                   nativeTriggerIsUnmodified(event),
+                   Self.verifiesNativeTrigger(in: cachedBundleId), cachedBundleId == nativeTriggerFrontmostBundleID() {
+                    heldF17Route = .verifiedLocal
+                } else {
+                    heldF17Route = fallback
+                }
+            }
+            let route = heldF17Route ?? fallback
             if type == .keyUp { heldF17Route = nil }
             switch route {
             case .system: return Unmanaged.passUnretained(event)
+            case .verifiedLocal:
+                if newPress {
+                    logger.info("F17 routed to verified local input-source switch")
+                    enqueueOrHandleLocalTrigger(event)
+                }
+                return nil
             case .mapped(let originalDestination): destination = originalDestination
             }
         }
@@ -1263,19 +1288,43 @@ class KeyInterceptor: ObservableObject {
             triggerDownPassesThrough = passThrough
             if !usesNativeLocalInputSourceKey {
                 logger.info("⚡️ Trigger key (F16) detected (VDI=\(self.isVdiAppFocused), Remote=\(self.isRemoteMacAppFocused))")
-                checkIncomingField(trigger: true, newDown: true)
-                if localReplayFocus != nil {
-                    // Keep a second tap behind keys from the first toggle.
-                    bufferedKeyEvents.append(event)
-                } else {
-                    onInputSourceToggle?()
-                }
+                enqueueOrHandleLocalTrigger(event)
             }
         }
         let forward = triggerDownPassesThrough ?? passThrough
         if type == .keyUp { triggerDownPassesThrough = nil }
         logEvent(event, startTime: startTime, originalKey: keyCode, mappedKey: keyCode)
         return forward ? Unmanaged.passUnretained(event) : nil
+    }
+
+    private func enqueueOrHandleLocalTrigger(_ event: CGEvent) {
+        checkIncomingField(trigger: true, newDown: true)
+        if localReplayFocus != nil {
+            // The local replay queue consumes this internal marker as a switch
+            // after preceding text. Never enqueue a system-owned F17 to post.
+            if event.getIntegerValueField(.keyboardEventKeycode) != triggerKeyCode {
+                event.setIntegerValueField(.keyboardEventKeycode, value: triggerKeyCode)
+                event.flags = []
+            }
+            bufferedKeyEvents.append(event)
+        } else {
+            onInputSourceToggle?()
+        }
+    }
+
+    private func nativeTriggerIsUnmodified(_ event: CGEvent) -> Bool {
+        let modifiers = event.flags.intersection([.maskCommand, .maskShift, .maskAlternate, .maskControl])
+        return modifiers.isEmpty || (modifiers == .maskControl && localSwitchOwnsControl())
+    }
+
+    private func localSwitchOwnsControl() -> Bool {
+        guard localReplayFocus != nil, localShortcutHoldsControl?() == true else { return false }
+        #if WINMACKEY_LOCAL_GUI_REPLAY_TEST
+        return !Probe.physicalControlHeld
+        #else
+        return !CGEventSource.keyState(.hidSystemState, key: CGKeyCode(kVK_Control)) &&
+               !CGEventSource.keyState(.hidSystemState, key: CGKeyCode(kVK_RightControl))
+        #endif
     }
 
     /// 일반 키 매핑 + 버퍼링 + 검증 콜백 디스패치.
@@ -1304,10 +1353,7 @@ class KeyInterceptor: ObservableObject {
 
         logEvent(finalEvent, startTime: startTime, originalKey: keyCode, mappedKey: mappedKeyCode)
 
-        let ownedControl = localReplayFocus != nil && localShortcutHoldsControl?() == true
-        if ownedControl, finalEvent.flags.contains(.maskControl),
-           !CGEventSource.keyState(.hidSystemState, key: CGKeyCode(kVK_Control)),
-           !CGEventSource.keyState(.hidSystemState, key: CGKeyCode(kVK_RightControl)) {
+        if finalEvent.flags.contains(.maskControl), localSwitchOwnsControl() {
             finalEvent.flags.subtract([.maskControl, CGEventFlags(rawValue: 0x00000001)])
         }
         let newDown = finalEvent.type == .keyDown && finalEvent.getIntegerValueField(.keyboardEventAutorepeat) == 0

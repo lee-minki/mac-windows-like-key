@@ -139,9 +139,10 @@ struct MenuBarView: View {
             } else if appState.isEngineRunning {
                 HStack {
                     if appState.inputRouteWarning == nil && appState.keyInterceptor.inputSourceHIDKeyCode == Int64(kVK_F17) {
-                        Text("macOS 시스템 전환키 · F17")
+                        Text("F17 · 앱 처리 요청 \(appState.stateManager.switchCount)회")
+                            .help(NativeInputSourceShortcut.routingDescription)
                     } else {
-                        Text("앱 처리 전환 \(appState.stateManager.switchCount)회")
+                        Text("앱 처리 요청 \(appState.stateManager.switchCount)회")
                     }
                     Spacer()
                     Text(String(format: "엔진 처리 %.2f ms", appState.keyInterceptor.averageLatencyMs))
