@@ -420,7 +420,7 @@ enum Probe {
     }
 
     @MainActor private static func testNativeShortcutTyping() {
-        for bundle in ["com.google.Chrome", "com.apple.AppStore"] {
+        for bundle in ["com.google.Chrome", "com.apple.Music", "com.apple.AppStore"] {
             let fixture = Fixture("A", bundle)
             field = "search"
             fixture.app.nativeLocalInputSourceKey = true
@@ -449,8 +449,8 @@ enum Probe {
                          "\(bundle) must deliver each fragment under the source selected by its own F17 press")
             precondition(fixture.completed == 2 && fixture.inputs.toggles == 2 && !fixture.inputs.controlHeld)
         }
-        let passCases = [("com.google.Chrome", true), ("com.apple.AppStore", true),
-                         ("com.apple.Music", false), ("com.openai.codex", false), ("com.apple.systempreferences", false)]
+        let passCases = [("com.google.Chrome", true), ("com.apple.Music", true), ("com.apple.AppStore", true),
+                         ("com.apple.TextEdit", false), ("com.openai.codex", false), ("com.apple.systempreferences", false)]
         for (bundle, secure) in passCases {
             let fixture = Fixture("A", bundle)
             fixture.app.nativeLocalInputSourceKey = true

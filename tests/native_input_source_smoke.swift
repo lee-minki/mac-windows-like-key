@@ -103,7 +103,7 @@ struct NativeInputSourceSmoke {
         interceptor.nativeTriggerFrontmostBundleID = { nil }
         interceptor.cachedBundleId = "com.google.Chrome"
         press(kVK_F17, forwarded: true, triggersOnce: false)
-        for managed in ["com.google.Chrome", "com.apple.AppStore"] {
+        for managed in ["com.google.Chrome", "com.apple.Music", "com.apple.AppStore"] {
             interceptor.cachedBundleId = managed
             interceptor.nativeTriggerFrontmostBundleID = { managed }
             interceptor.nativeTriggerHasControlSpace = false
@@ -119,8 +119,8 @@ struct NativeInputSourceSmoke {
             press(kVK_F17, forwarded: false, triggersOnce: true, flags: [.maskSecondaryFn, .maskAlphaShift])
         }
         deliver(kVK_F17, .keyDown, forwarded: false)
-        interceptor.cachedBundleId = "com.apple.Music"
-        interceptor.nativeTriggerFrontmostBundleID = { "com.apple.Music" }
+        interceptor.cachedBundleId = "com.apple.TextEdit"
+        interceptor.nativeTriggerFrontmostBundleID = { "com.apple.TextEdit" }
         deliver(kVK_F17, .keyDown, forwarded: false, isRepeat: true)
         deliver(kVK_F17, .keyUp, forwarded: false)
         deliver(kVK_F17, .keyDown, forwarded: true)

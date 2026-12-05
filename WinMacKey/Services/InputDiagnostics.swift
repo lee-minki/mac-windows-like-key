@@ -36,7 +36,7 @@ enum NativeInputSourceShortcut {
         return shortcut.key == kVK_Space && shortcut.modifiers == Int(CGEventFlags.maskControl.rawValue)
     }
 
-    static let routingDescription = "오른쪽 Command만 누르면 macOS가 F17로 다음 입력 소스를 선택합니다. Chrome과 App Store의 일반 입력에서는 ‘이전 입력 소스 선택’에 Control+Space가 등록된 경우 WinMac Key가 전환을 처리합니다. 보안 입력 중이거나 Control+Space 등록을 확인할 수 없으면 macOS가 처리합니다. Shift 등 다른 키를 함께 누르면 해당 조합을 macOS에 전달합니다."
+    static let routingDescription = "오른쪽 Command만 누르면 macOS가 F17로 다음 입력 소스를 선택합니다. Chrome·Apple Music·App Store의 일반 입력에서는 ‘이전 입력 소스 선택’에 Control+Space가 등록된 경우 WinMac Key가 전환을 처리합니다. 보안 입력 중이거나 Control+Space 등록을 확인할 수 없으면 macOS가 처리합니다. Shift 등 다른 키를 함께 누르면 해당 조합을 macOS에 전달합니다."
 
     static let setup = "엔진을 켠 뒤 시스템 설정 → 키보드 → 키보드 단축키 → 입력 소스에서 ‘입력 메뉴에서 다음 소스 선택’의 기존 설정을 기록한 뒤 항목을 켜세요. 단축키를 더블 클릭하고 실제 오른쪽 Command만 눌러 F17을 등록하세요. ‘이전 입력 소스 선택’의 Control+Space는 그대로 두세요."
 }

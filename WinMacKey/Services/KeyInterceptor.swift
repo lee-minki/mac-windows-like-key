@@ -469,7 +469,7 @@ class KeyInterceptor: ObservableObject {
     var nativeTriggerFrontmostBundleID: () -> String? = { NSWorkspace.shared.frontmostApplication?.bundleIdentifier }
     var nativeTriggerSecureInputEnabled: () -> Bool = { KeyInterceptor.secureInputEnabled }
     static func verifiesNativeTrigger(in bundle: String?) -> Bool {
-        bundle == "com.google.Chrome" || bundle == "com.apple.AppStore"
+        bundle == "com.google.Chrome" || bundle == "com.apple.AppStore" || bundle == "com.apple.Music"
     }
     private var usesNativeLocalInputSourceKey: Bool {
         nativeLocalInputSourceKey && !isVdiAppFocused && !isRemoteMacAppFocused

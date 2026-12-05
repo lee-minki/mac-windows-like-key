@@ -375,7 +375,7 @@ class DoctorService: ObservableObject {
         }
 
         // SymbolicHotKeys 60 = "이전 입력 소스 선택"
-        let route = configured ? "Chrome·App Store의 일반 입력 및 Mac 화면 공유" : "일반 Mac 앱 및 Mac 화면 공유"
+        let route = configured ? "Chrome·Apple Music·App Store의 일반 입력 및 Mac 화면 공유" : "일반 Mac 앱 및 Mac 화면 공유"
         let fallback = configured ? " 등록된 로컬 F17은 macOS에서 직접 처리합니다." : ""
         let expectedKeyCode = 49        // Space
         let expectedModifiers = 262144 // Control
